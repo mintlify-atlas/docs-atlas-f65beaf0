@@ -1,0 +1,242 @@
+---
+title: "Bulk export"
+description: "Export NetBox data to JSONL or Parquet files"
+---
+
+## Submit bulk export job
+
+`POST /api/plugins/turbobulk/export/`
+
+Exports NetBox data to a JSONL or Parquet file. Supports caching: if an identical export was recently completed and the underlying data has not changed, the endpoint returns the cached file immediately with `HTTP 200` instead of creating a new job (`HTTP 202`).
+
+**Content-Type:** `application/json`
+
+### Parameters
+
+<ParamField header="Authorization" type="string" required>
+  Bearer token. Example: `Bearer nbt_<key>.<plaintext>`
+</ParamField>
+
+<ParamField body="model" type="string" required>
+  Model identifier in `app_label.model_name` format (e.g., `dcim.device`).
+</ParamField>
+
+<ParamField body="filters" type="object">
+  Django-style filter parameters to restrict the exported rows (e.g., `{"site__name": "NYC"}`).
+</ParamField>
+
+<ParamField body="fields" type="string[]">
+  Specific fields to include in the export. When omitted, all fields are exported.
+</ParamField>
+
+<ParamField body="include_custom_fields" type="boolean" default="true">
+  Include the `custom_field_data` column in the output.
+</ParamField>
+
+<ParamField body="include_tags" type="boolean" default="true">
+  Include the `_tags` column in the output.
+</ParamField>
+
+<ParamField body="format" type="string" default="jsonl">
+  Export file format: `jsonl` or `parquet`.
+</ParamField>
+
+<ParamField body="force_refresh" type="boolean" default="false">
+  Bypass the cache and generate a fresh export even if a valid cached version exists.
+</ParamField>
+
+<ParamField body="check_cache_only" type="boolean" default="false">
+  Only check whether a valid cache entry exists. Does not create a new job on cache miss. Returns `HTTP 200` in both cases.
+</ParamField>
+
+<ParamField body="client_cache_key" type="string">
+  The cache key of the file the client already has. If this matches the current server cache key, the server returns `HTTP 304 Not Modified` and no download is needed.
+</ParamField>
+
+### Responses
+
+**202 Accepted — cache miss, new job submitted**
+
+<ResponseField name="job_id" type="string">
+  UUID of the submitted job. Use this to poll for status.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Initial job status. Always `pending`.
+</ResponseField>
+
+<ResponseField name="cached" type="boolean">
+  Always `false` for this response.
+</ResponseField>
+
+<ResponseField name="status_url" type="string">
+  URL to poll for job status.
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  Human-readable confirmation message.
+</ResponseField>
+
+---
+
+**200 OK — cache hit**
+
+<ResponseField name="status" type="string">
+  Always `completed` for cache hit responses.
+</ResponseField>
+
+<ResponseField name="cached" type="boolean">
+  Always `true` for cache hit responses.
+</ResponseField>
+
+<ResponseField name="cache_key" type="string">
+  Key identifying this cached export. Pass as `client_cache_key` on future requests to detect staleness.
+</ResponseField>
+
+<ResponseField name="cache_created_at" type="string">
+  ISO 8601 datetime when the cache entry was created.
+</ResponseField>
+
+<ResponseField name="download_url" type="string">
+  URL to download the cached file. See [download cached export](#download-cached-export).
+</ResponseField>
+
+<ResponseField name="file_size_bytes" type="number">
+  Size of the cached file in bytes.
+</ResponseField>
+
+<ResponseField name="row_count" type="number">
+  Number of rows in the cached file.
+</ResponseField>
+
+<ResponseField name="model" type="string">
+  Model identifier echoed from the request.
+</ResponseField>
+
+---
+
+**304 Not Modified — client cache is current**
+
+Returned when `client_cache_key` matches the current server cache key. The client's local file is up to date and no download is needed.
+
+---
+
+**200 OK — `check_cache_only` miss**
+
+Returned when `check_cache_only=true` and no valid cache entry exists.
+
+<ResponseField name="cached" type="boolean">
+  Always `false` for this response.
+</ResponseField>
+
+<ResponseField name="data_changed" type="boolean">
+  Whether the underlying data has changed since the last cache entry was generated.
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  Human-readable status message.
+</ResponseField>
+
+---
+
+## Download cached export
+
+`GET /api/plugins/turbobulk/cache/{cache_key}/download/`
+
+Downloads a cached export file. The `cache_key` is obtained from the export response.
+
+<ParamField path="cache_key" type="string" required>
+  Cache key from the export response.
+</ParamField>
+
+The response behavior depends on storage configuration:
+
+- **Cloud storage:** Returns an HTTP redirect to a presigned URL.
+- **Local storage:** Streams the file content directly.
+
+---
+
+## Examples
+
+### Basic export
+
+```bash basic export
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "dcim.device"}' \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/export/"
+```
+
+```json 202 response
+{
+  "job_id": "550e8400-e29b-41d4-a716-446655440002",
+  "status": "pending",
+  "cached": false,
+  "status_url": "/api/plugins/turbobulk/jobs/550e8400-e29b-41d4-a716-446655440002/",
+  "message": "Bulk export job submitted for dcim.device"
+}
+```
+
+### Export with filters and field selection
+
+```bash filters and fields
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "dcim.device",
+    "filters": {"site__name": "NYC"},
+    "fields": ["id", "name", "site", "status"],
+    "include_custom_fields": true,
+    "include_tags": true
+  }' \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/export/"
+```
+
+```json 200 cache hit response
+{
+  "status": "completed",
+  "cached": true,
+  "cache_key": "abc123def456...",
+  "cache_created_at": "2025-01-24T10:00:00Z",
+  "download_url": "/api/plugins/turbobulk/cache/abc123def456.../download/",
+  "file_size_bytes": 524288,
+  "row_count": 1000,
+  "model": "dcim.device"
+}
+```
+
+### Force refresh
+
+Bypass the cache and generate a new export file regardless of cache state.
+
+```bash force refresh
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "dcim.device",
+    "force_refresh": true
+  }' \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/export/"
+```
+
+### Check cache only
+
+Check whether a valid cache entry exists without triggering a new export job.
+
+```bash check cache only
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "dcim.device",
+    "check_cache_only": true
+  }' \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/export/"
+```
+
+```json 200 cache miss response
+{
+  "cached": false,
+  "data_changed": true,
+  "message": "Cache invalidated or not found, call again to generate"
+}
+```

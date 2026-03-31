@@ -1,0 +1,257 @@
+---
+title: "Job status"
+description: "Poll job status for bulk operations"
+---
+
+## Get job status
+
+`GET /api/plugins/turbobulk/jobs/{job_id}/`
+
+Returns the current status and result data for a bulk operation job. Poll this endpoint after submitting a load, delete, or export request to track progress and retrieve results.
+
+### Parameters
+
+<ParamField header="Authorization" type="string" required>
+  Bearer token. Example: `Bearer nbt_<key>.<plaintext>`
+</ParamField>
+
+<ParamField path="job_id" type="string" required>
+  UUID of the job, as returned by the load, delete, or export endpoint.
+</ParamField>
+
+### Response
+
+<ResponseField name="job_id" type="string">
+  UUID of the job.
+</ResponseField>
+
+<ResponseField name="name" type="string">
+  Job type name (e.g., `Bulk Load`, `Bulk Delete`, `Bulk Export`).
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Current job status. One of: `pending`, `running`, `completed`, `errored`, `failed`.
+</ResponseField>
+
+<ResponseField name="created" type="string">
+  ISO 8601 datetime when the job was created.
+</ResponseField>
+
+<ResponseField name="started" type="string | null">
+  ISO 8601 datetime when the job started running, or `null` if not yet started.
+</ResponseField>
+
+<ResponseField name="completed" type="string | null">
+  ISO 8601 datetime when the job finished, or `null` if still running.
+</ResponseField>
+
+<ResponseField name="user" type="string">
+  Username of the user who submitted the job.
+</ResponseField>
+
+<ResponseField name="data" type="object | null">
+  Operation-specific result data. `null` while the job is pending.
+
+  <Expandable title="properties">
+    <ResponseField name="model" type="string">
+      Model identifier the operation ran against.
+    </ResponseField>
+
+    <ResponseField name="mode" type="string">
+      Operation mode (`insert`, `upsert`, or `delete`).
+    </ResponseField>
+
+    <ResponseField name="rows_processed" type="number">
+      Total rows read from the input file.
+    </ResponseField>
+
+    <ResponseField name="rows_inserted" type="number">
+      Number of rows successfully inserted (load operations).
+    </ResponseField>
+
+    <ResponseField name="changelogs_created" type="number">
+      Number of `ObjectChange` records created, if changelogs were enabled.
+    </ResponseField>
+
+    <ResponseField name="post_hooks" type="object">
+      Results from each post-operation hook, keyed by hook name. Each value includes `success` (boolean) and `rows_updated` (number).
+    </ResponseField>
+
+    <ResponseField name="error" type="object">
+      Structured error detail when the job errored. See [error shapes](#error-shapes) below.
+
+      <Expandable title="properties">
+        <ResponseField name="error_type" type="string">
+          Machine-readable error category (e.g., `foreign_key`, `model_not_found`).
+        </ResponseField>
+
+        <ResponseField name="message" type="string">
+          Human-readable error description.
+        </ResponseField>
+
+        <ResponseField name="column" type="string">
+          Column name associated with the error, if applicable.
+        </ResponseField>
+
+        <ResponseField name="suggestion" type="string">
+          Recommended action to resolve the error.
+        </ResponseField>
+      </Expandable>
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="error" type="string | null">
+  Top-level error message if the job failed, or `null` on success.
+</ResponseField>
+
+<ResponseField name="duration_seconds" type="number | null">
+  Total job duration in seconds, or `null` if not yet completed.
+</ResponseField>
+
+---
+
+## Job lifecycle
+
+Jobs transition through the following states:
+
+```
+pending → running → completed
+                 ↘ errored
+```
+
+- **pending** — job is queued, not yet started.
+- **running** — job is actively processing.
+- **completed** — job finished successfully.
+- **errored** — job encountered an error during execution. Check `data.error` for details.
+- **failed** — job failed before execution could begin (e.g., infrastructure error).
+
+Poll the status endpoint until the status is `completed`, `errored`, or `failed`.
+
+---
+
+## Response examples
+
+### Pending job
+
+```json pending
+{
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "name": "Bulk Load",
+  "status": "pending",
+  "created": "2024-01-15T10:00:00Z",
+  "started": null,
+  "completed": null,
+  "user": "admin",
+  "data": null,
+  "error": null,
+  "duration_seconds": null
+}
+```
+
+### Completed job
+
+```json completed
+{
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "name": "Bulk Load",
+  "status": "completed",
+  "created": "2024-01-15T10:00:00Z",
+  "started": "2024-01-15T10:00:01Z",
+  "completed": "2024-01-15T10:00:15Z",
+  "user": "admin",
+  "data": {
+    "model": "dcim.device",
+    "mode": "insert",
+    "rows_processed": 10000,
+    "rows_inserted": 10000,
+    "tags_processed": 5000,
+    "post_hooks": {
+      "fix_denormalized": {"success": true, "rows_updated": 100},
+      "fix_counters": {"success": true, "rows_updated": 50}
+    }
+  },
+  "error": null,
+  "duration_seconds": 14.5
+}
+```
+
+### Failed job
+
+```json errored
+{
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "name": "Bulk Load",
+  "status": "errored",
+  "created": "2024-01-15T10:00:00Z",
+  "started": "2024-01-15T10:00:01Z",
+  "completed": "2024-01-15T10:00:02Z",
+  "user": "admin",
+  "data": {
+    "model": "dcim.device",
+    "mode": "insert",
+    "rows_processed": 500,
+    "success": false,
+    "error": {
+      "error_type": "foreign_key",
+      "message": "Foreign key violation: site_id=999 references a dcim_site that does not exist",
+      "column": "site_id",
+      "value": "999",
+      "referenced_table": "dcim_site",
+      "suggestion": "Ensure referenced site exists before inserting"
+    }
+  },
+  "error": "Foreign key violation",
+  "duration_seconds": 1.2
+}
+```
+
+---
+
+## Error shapes
+
+The following error responses can be returned by job submission endpoints (load, delete, export).
+
+**400 — model not found**
+
+```json 400 model not found
+{
+  "error": "Model not found: dcim.nonexistent",
+  "error_type": "model_not_found"
+}
+```
+
+**403 — permission denied**
+
+```json 403 permission denied
+{
+  "detail": "User lacks permission: dcim.add_device"
+}
+```
+
+**403 — write operations disabled**
+
+```json 403 writes disabled
+{
+  "detail": "TurboBulk write operations are disabled. Set 'enable_writes' to True in PLUGINS_CONFIG to enable."
+}
+```
+
+**413 — file too large**
+
+```json 413 file too large
+{
+  "error_type": "file_size_exceeded",
+  "message": "File size (2000000000 bytes) exceeds maximum allowed size (1000000000 bytes)",
+  "file_size": 2000000000,
+  "max_size": 1000000000
+}
+```
+
+**404 — job not found**
+
+```json 404 job not found
+{
+  "detail": "Not found."
+}
+```

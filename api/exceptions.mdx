@@ -1,0 +1,160 @@
+---
+title: "Exceptions"
+description: "Exception classes raised by the TurboBulk client"
+---
+
+All exceptions raised by the TurboBulk client inherit from `TurboBulkError`, so you can catch the base class to handle any client error, or catch specific subclasses for fine-grained control.
+
+```python
+from turbobulk_client import (
+    TurboBulkClient,
+    TurboBulkError,
+    JobFailedError,
+    ValidationError,
+    AuthenticationError,
+    ConnectionError,
+)
+
+try:
+    result = client.load('dcim.site', 'sites.jsonl.gz')
+except AuthenticationError as e:
+    print(f"Auth error: {e}")
+except JobFailedError as e:
+    print(f"Job failed: {e}")
+    print(f"Error details: {e.job_result}")
+except ValidationError as e:
+    print(f"Validation failed: {e}")
+    print(f"Errors: {e.errors}")
+except ConnectionError as e:
+    print(f"Could not connect to NetBox: {e}")
+except TurboBulkError as e:
+    print(f"Client error: {e}")
+```
+
+<Note>
+  `TurboBulkError` is also raised when the NetBox server has write operations disabled (`enable_writes: False` in plugin config). Load and delete operations will fail with a message indicating write operations are disabled. Export and read operations are unaffected.
+</Note>
+
+---
+
+## TurboBulkError
+
+**Base exception for all TurboBulk client errors.**
+
+Parent class: `Exception`
+
+All other exceptions in this module inherit from `TurboBulkError`. Catch this class to handle any error raised by the client.
+
+Raised directly when:
+- `base_url` or `token` are not provided and the corresponding environment variable is not set.
+- A data file path does not exist.
+- A job times out waiting for completion.
+- The server has write operations disabled (`enable_writes: False`).
+- An export response is missing an expected `job_id`.
+- A `ContentType` lookup returns no results.
+
+```python
+from turbobulk_client import TurboBulkError
+
+try:
+    result = client.load('dcim.site', 'sites.jsonl.gz')
+except TurboBulkError as e:
+    print(f"Client error: {e}")
+```
+
+---
+
+## JobFailedError
+
+**Raised when a bulk job completes with an error or failed status.**
+
+Parent class: `TurboBulkError`
+
+Raised when a job transitions to `'errored'` or `'failed'` status during polling. The full job result dict is attached to the exception for inspection.
+
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| `job_result` | `dict` | Full job result dict returned by the server, including `status`, `data`, and any error details. |
+
+```python
+from turbobulk_client import JobFailedError
+
+try:
+    result = client.load('dcim.device', 'devices.jsonl.gz')
+except JobFailedError as e:
+    print(f"Job failed: {e}")
+    print(f"Status: {e.job_result.get('status')}")
+    print(f"Error detail: {e.job_result.get('data', {}).get('error')}")
+```
+
+---
+
+## ValidationError
+
+**Raised when data validation fails.**
+
+Parent class: `TurboBulkError`
+
+Raised when the client detects a validation failure and surfaces it as a structured exception. The list of validation errors is attached to the exception.
+
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| `errors` | `list` | List of validation error details returned by the server. |
+
+```python
+from turbobulk_client import ValidationError
+
+try:
+    result = client.validate('dcim.site', 'sites.jsonl.gz')
+except ValidationError as e:
+    print(f"Validation failed: {e}")
+    for error in e.errors:
+        print(f"  - {error}")
+```
+
+---
+
+## AuthenticationError
+
+**Raised when a request returns HTTP 401 or 403.**
+
+Parent class: `TurboBulkError`
+
+Raised for authentication and permission failures. When the token does not start with `nbt_`, the error message includes a hint about the v2 token format (required for tokens created in NetBox 4.5+).
+
+<Tip>
+  v2 API tokens start with `nbt_` and are the default in NetBox 4.5+. If you see an authentication error and your token does not start with `nbt_`, make sure you are using the full token value in the format `nbt_<key>.<plaintext>`.
+</Tip>
+
+```python
+from turbobulk_client import AuthenticationError
+
+try:
+    client = TurboBulkClient(
+        base_url='https://your-instance.cloud.netboxapp.com',
+        token='your-token'
+    )
+    result = client.get_models()
+except AuthenticationError as e:
+    print(f"Authentication failed: {e}")
+    # Error message includes a hint if the token is not in nbt_ format
+```
+
+---
+
+## ConnectionError
+
+**Raised when the client cannot connect to NetBox.**
+
+Parent class: `TurboBulkError`
+
+Raised for network-level failures such as DNS resolution errors, refused connections, or timeouts at the TCP layer.
+
+```python
+from turbobulk_client import ConnectionError
+
+try:
+    result = client.load('dcim.site', 'sites.jsonl.gz')
+except ConnectionError as e:
+    print(f"Could not connect to NetBox: {e}")
+```

@@ -1,0 +1,469 @@
+---
+title: "Troubleshooting"
+description: "Common errors and how to resolve them"
+---
+
+This guide covers common issues, error messages, and solutions when using the TurboBulk client library.
+
+<Info>
+  TurboBulk operations are **atomic** — if any part of an operation fails, the entire operation rolls back automatically. No partial data is committed, so you can safely fix the issue and retry without cleanup.
+</Info>
+
+## Connection issues
+
+<AccordionGroup>
+  <Accordion title="Connection refused / Connection error">
+    **Symptom:** `ConnectionError: Failed to connect to https://your-netbox/api/plugins/turbobulk/`
+
+    **Causes and fixes:**
+
+    - **Wrong URL** — verify `NETBOX_URL` points to your NetBox instance (e.g. `https://netbox.example.com`).
+    - **TurboBulk plugin not installed** — the plugin must be installed and listed in `INSTALLED_PLUGINS` on the server.
+    - **Firewall or network issue** — confirm you can reach the NetBox host on port 443 (or 80).
+
+    **Check connectivity:**
+
+    ```bash
+    curl -H "Authorization: Bearer $TOKEN" \
+      "$NETBOX_URL/api/plugins/turbobulk/models/"
+    ```
+
+    A successful response lists available models. A connection error means the host is unreachable or the plugin is not installed.
+  </Accordion>
+
+  <Accordion title="401 Unauthorized / Authentication failed">
+    **Symptom:** `AuthenticationError: 401 Unauthorized`
+
+    **Causes and fixes:**
+
+    - **Invalid or expired token** — generate a new API token in the NetBox UI under your user profile.
+    - **Token not passed correctly** — the client reads `NETBOX_TOKEN` from the environment, or you can pass it explicitly: `TurboBulkClient(token="...")`.
+    - **Token lacks permissions** — the token must belong to a user with the required model permissions (see the Permission denied accordion in the [Job and operation issues](#job-and-operation-issues) section).
+  </Accordion>
+
+  <Accordion title="404 Not Found on /turbobulk/ endpoint">
+    **Symptom:** `404 Not Found` when calling any `/api/plugins/turbobulk/` URL.
+
+    **Causes and fixes:**
+
+    - **Plugin not installed on the server** — ask your NetBox administrator to install `netbox-turbobulk` and add it to `INSTALLED_PLUGINS`.
+    - **Wrong base URL** — confirm you are targeting the correct NetBox instance.
+    - **Outdated client** — ensure your client version is compatible with the installed server version (see [Changelog](/reference/changelog)).
+  </Accordion>
+
+  <Accordion title="Write operations are disabled (403)">
+    **Symptom:** `403 Forbidden: TurboBulk write operations are disabled`
+
+    **Cause:** The server plugin is configured with `enable_writes: False` (the default on NetBox Cloud and Enterprise). Load and delete endpoints return 403. Export and read endpoints are unaffected.
+
+    **Fix:** Ask your NetBox administrator to set `enable_writes: True` in the plugin configuration:
+
+    ```python
+    PLUGINS_CONFIG = {
+        'netbox_turbobulk': {
+            'enable_writes': True,
+        }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="SSL certificate errors">
+    **Symptom:** `SSL: CERTIFICATE_VERIFY_FAILED` or similar SSL errors.
+
+    **Causes and fixes:**
+
+    - **Self-signed certificate** — pass `verify_ssl=False` to the client for internal/dev instances. Do not disable SSL verification in production.
+    - **Missing CA bundle** — ensure your system's CA certificates are up to date, or point the client to the correct CA bundle.
+    - **Hostname mismatch** — verify the `NETBOX_URL` hostname matches the certificate's common name.
+
+    ```python
+    # Development only — do not use in production
+    client = TurboBulkClient(verify_ssl=False)
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Data and schema issues
+
+<AccordionGroup>
+  <Accordion title="FK value=0 errors (foreign key column naming)" defaultOpen={false}>
+    <Warning>
+      This is the most common mistake when using TurboBulk. Foreign key columns **must** use the `_id` suffix.
+    </Warning>
+
+    **Symptom:** `FK value=0` or a foreign key violation despite providing a valid-looking value.
+
+    **Cause:** The column name is missing the `_id` suffix. TurboBulk maps FK columns by name. If you provide `site` instead of `site_id`, the value is ignored and defaults to `0`, which references nothing.
+
+    ```python
+    # WRONG — causes FK value=0
+    table = pa.table({
+        'name': ['device-1'],
+        'site': [123],           # Missing _id suffix
+    })
+
+    # CORRECT
+    table = pa.table({
+        'name': ['device-1'],
+        'site_id': [123],        # Must use _id suffix
+    })
+    ```
+
+    The same rule applies to all foreign key fields: `device_type_id`, `role_id`, `location_id`, `tenant_id`, etc.
+
+    **Getting the correct field names:**
+
+    ```bash
+    curl -H "Authorization: Bearer $TOKEN" \
+      "$NETBOX_URL/api/plugins/turbobulk/models/dcim.device/"
+    ```
+
+    The models endpoint returns the exact column names expected for each model.
+  </Accordion>
+
+  <Accordion title="Foreign key violation (referenced object doesn't exist)">
+    **Symptom:** `foreign key violation: site_id=999 references a dcim_site that does not exist`
+
+    **Cause:** The integer PK you provided does not correspond to an existing object in NetBox.
+
+    **Fix:**
+
+    1. Export the referenced objects first and build a name-to-PK mapping:
+
+       ```python
+       result = client.export('dcim.site')
+       # Build mapping: site_name -> site_id
+       ```
+
+    2. Verify the PK exists before loading:
+
+       ```bash
+       curl -H "Authorization: Bearer $TOKEN" \
+         "$NETBOX_URL/api/dcim/sites/999/"
+       ```
+
+    3. Load parent objects before child objects. Recommended dependency order:
+
+       ```
+       1. Sites, Regions, Locations
+       2. Manufacturers, Device Types, Device Roles
+       3. Racks
+       4. Devices
+       5. Interfaces
+       6. IP Addresses
+       7. Cables
+       ```
+
+    **Note:** Nested objects and attribute lookups are not supported. Always provide integer PKs:
+
+    ```python
+    # WRONG
+    device = {'name': 'device-1', 'site': {'name': 'NYC-DC1'}}
+
+    # CORRECT
+    device = {'name': 'device-1', 'site_id': 123}
+    ```
+  </Accordion>
+
+  <Accordion title="Unique constraint violation">
+    **Symptom:** `unique constraint violation` or `duplicate key value violates unique constraint`
+
+    **Causes and fixes:**
+
+    | Scenario | Fix |
+    |----------|-----|
+    | Duplicate rows in your source data | Deduplicate before loading |
+    | Record already exists in NetBox | Switch from `insert` to `upsert` mode |
+
+    **Using upsert mode:**
+
+    ```python
+    result = client.load(
+        'dcim.site',
+        'sites.jsonl.gz',
+        mode='upsert',
+        conflict_fields=['name'],
+    )
+    ```
+
+    Upsert requires both `add` and `change` permissions on the target model.
+  </Accordion>
+
+  <Accordion title="Schema mismatch / column not found">
+    **Symptom:** `schema mismatch` or `NOT NULL violation` or `string_too_long`
+
+    | Error | Cause | Fix |
+    |-------|-------|-----|
+    | `schema mismatch` | Parquet columns don't match the model | Regenerate schema from the `/models/` endpoint |
+    | `NOT NULL violation` | Required field missing from your data | Include all required fields |
+    | `string_too_long` | Value exceeds the field's `max_length` | Truncate strings to fit |
+
+    **Getting the correct schema:**
+
+    ```bash
+    curl -H "Authorization: Bearer $TOKEN" \
+      "$NETBOX_URL/api/plugins/turbobulk/models/dcim.device/"
+    ```
+
+    **Inspecting your file locally:**
+
+    ```python
+    import pyarrow.parquet as pq
+
+    table = pq.read_table('devices.parquet')
+    print("Schema:", table.schema)
+    print("Columns:", table.column_names)
+
+    for col in table.column_names:
+        nulls = table.column(col).null_count
+        if nulls > 0:
+            print(f"WARNING: {col} has {nulls} null values")
+    ```
+  </Accordion>
+
+  <Accordion title="File format errors">
+    **Symptom:** `Invalid Parquet file` or garbled/unexpected data.
+
+    **Causes and fixes:**
+
+    - **Corrupted file** — verify the file is a valid Parquet file using PyArrow before uploading:
+
+      ```python
+      import pyarrow.parquet as pq
+
+      table = pq.read_table('devices.parquet')
+      print("Rows:", table.num_rows)
+      print("Schema:", table.schema)
+      ```
+
+    - **Wrong extension** — TurboBulk detects format from the file extension (`.parquet`, `.jsonl`, `.jsonl.gz`, `.ndjson`). Make sure the extension matches the actual content.
+    - **JSONL not newline-delimited** — each line in a JSONL file must be a complete, valid JSON object. No trailing commas, no multi-line JSON objects.
+
+    **Pre-validation with dry run:**
+
+    Use dry-run mode to catch format and schema issues before committing:
+
+    ```python
+    result = client.load(
+        'dcim.device',
+        'devices.parquet',
+        dry_run=True,
+    )
+    ```
+
+    Dry run performs full schema, FK, unique-constraint, and NOT NULL validation without writing any data.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Job and operation issues
+
+<AccordionGroup>
+  <Accordion title="Jobs stuck in pending state">
+    **Symptom:** A submitted job stays in `pending` status and never transitions to `running`.
+
+    **Causes and fixes:**
+
+    - **NetBox worker not running** — TurboBulk jobs are processed by NetBox's background worker (RQ). Ask your administrator to verify the worker process is running.
+    - **Worker queue is backed up** — large or slow jobs ahead in the queue can delay execution. Check the job queue depth in the NetBox admin panel.
+
+    **Check job status:**
+
+    ```bash
+    curl -H "Authorization: Bearer $TOKEN" \
+      "$NETBOX_URL/api/plugins/turbobulk/jobs/{job_id}/"
+    ```
+
+    The response includes `status`, `data.error`, and `data.rows_processed`.
+  </Accordion>
+
+  <Accordion title="Job timed out">
+    **Symptom:** `Job timeout` — the job errored with a timeout message.
+
+    **Cause:** The operation exceeded the 1-hour job timeout (on NetBox Cloud/Enterprise).
+
+    **Fixes:**
+
+    - **Split your data into smaller batches** — aim for 100K–500K rows per file.
+    - **Disable post-operation hooks that are not needed:**
+
+      ```python
+      result = client.load(
+          'dcim.device',
+          'devices.jsonl.gz',
+          post_hooks={
+              'rebuild_search_index': False,   # Rebuild manually after all files
+              'rebuild_cable_paths': False,    # Skip for non-cable operations
+          }
+      )
+      ```
+
+    - **Disable changelogs** for large initial imports where audit trail is not required:
+
+      ```python
+      result = client.load('dcim.device', 'devices.jsonl.gz', create_changelogs=False)
+      ```
+
+    If you consistently need higher limits, contact NetBox Labs support.
+  </Accordion>
+
+  <Accordion title="Permission denied">
+    **Symptom:** `permission denied` or `User lacks permission: dcim.add_device`
+
+    **Required permissions by operation:**
+
+    | Operation | Required permissions |
+    |-----------|---------------------|
+    | Insert | `add` on target model |
+    | Upsert | `add` + `change` on target model |
+    | Delete | `delete` on target model |
+    | Export | `view` on target model |
+
+    **Fix:** Request the appropriate permissions from your NetBox administrator. Permissions are standard NetBox model permissions and are granted through the NetBox UI under Admin → Permissions.
+  </Accordion>
+
+  <Accordion title="File too large">
+    **Symptom:** `File size exceeded`
+
+    **Limit:** 1 GB per file on NetBox Cloud and Enterprise.
+
+    **Fix:** Split your data into multiple files and load them sequentially:
+
+    ```python
+    import math
+
+    BATCH_SIZE = 200_000
+
+    all_rows = [...]  # your data
+    batches = [all_rows[i:i+BATCH_SIZE] for i in range(0, len(all_rows), BATCH_SIZE)]
+
+    for i, batch in enumerate(batches):
+        write_jsonl(batch, f'devices_batch_{i}.jsonl.gz')
+        result = client.load('dcim.device', f'devices_batch_{i}.jsonl.gz')
+        print(f"Batch {i}: {result['data']['rows_affected']} rows")
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Branching issues
+
+<AccordionGroup>
+  <Accordion title="Branch not found">
+    **Symptom:** `Branch not found`
+
+    **Cause:** The branch name you specified does not exist in NetBox.
+
+    **Fix:** Create the branch first via the NetBox UI or the Branching API, then retry your bulk operation:
+
+    ```python
+    result = client.load(
+        'dcim.device',
+        'devices.jsonl.gz',
+        branch='my-feature-branch',   # Must exist before this call
+    )
+    ```
+  </Accordion>
+
+  <Accordion title="Branch not in READY state">
+    **Symptom:** `Branch is not in READY state`
+
+    **Cause:** The branch is still being provisioned by NetBox Branching. Branches transition through `provisioning` → `ready` before they can accept operations.
+
+    **Fix:** Wait for the branch status to become `ready` before submitting bulk operations. You can poll the branch status via the NetBox API or check in the NetBox UI.
+  </Accordion>
+
+  <Accordion title="netbox-branching not installed">
+    **Symptom:** `Branching not available`
+
+    **Cause:** The `netbox-branching` plugin is not installed on your NetBox instance. Branching is an optional feature.
+
+    **Fix:** Contact your NetBox administrator or NetBox Labs support to have the branching plugin installed and configured.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Performance issues
+
+<AccordionGroup>
+  <Accordion title="Operation is slow">
+    **Symptom:** Import throughput is lower than expected, or large imports are taking a long time.
+
+    **Optimization checklist:**
+
+    | Change | Impact | When to apply |
+    |--------|--------|---------------|
+    | Use Parquet instead of JSONL | High | Datasets with 100K+ rows, repeated operations |
+    | Disable changelogs (`create_changelogs=False`) | High | Initial data migrations where audit trail is not required |
+    | Disable search index rebuild (`rebuild_search_index=False`) | Medium | Large imports — rebuild manually after all files complete |
+    | Disable `rebuild_cable_paths` (`rebuild_cable_paths=False`) | High | Any operation that does not involve cables |
+    | Split files to 100K–500K rows | Medium | Very large files that are slow to process |
+
+    **Example — optimized large import:**
+
+    ```python
+    result = client.load(
+        'dcim.device',
+        'devices.parquet',            # Parquet for throughput
+        create_changelogs=False,      # Skip changelog generation
+        post_hooks={
+            'rebuild_search_index': False,   # Rebuild after all files
+            'rebuild_cable_paths': False,    # Not loading cables
+        }
+    )
+    ```
+
+    After all batches complete, trigger a manual search index rebuild if you disabled it during the import.
+  </Accordion>
+
+  <Accordion title="Large exports timing out">
+    **Symptom:** Export jobs time out or take very long on large models.
+
+    **Fixes:**
+
+    - **Export only the fields you need** — use the `fields` parameter to reduce payload size:
+
+      ```python
+      result = client.export(
+          'dcim.device',
+          fields=['id', 'name', 'site_id', 'status'],
+      )
+      ```
+
+    - **Use export caching** — if the data has not changed, the cache returns results immediately:
+
+      ```python
+      # Check if data changed before downloading
+      result = client.export('dcim.device', check_cache_only=True)
+
+      if not result.get('cached'):
+          result = client.export('dcim.device')
+      ```
+
+    - **Use `force_refresh=True` only when necessary** — bypassing the cache always triggers a full export job.
+
+    If export timeouts persist for your data volume, contact NetBox Labs support.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Getting help
+
+If you cannot resolve an issue using this guide:
+
+- **NetBox Cloud and Enterprise customers** — contact NetBox Labs support.
+- When contacting support, include:
+  - The job ID (from the submit response)
+  - The full error message from `data.error`
+  - Your Parquet or JSONL file **schema** (not the data itself)
+  - Steps to reproduce the problem
+
+<Tip>
+  Use dry-run mode (`dry_run=True`) to reproduce errors safely without committing data. The job error response includes structured error details with `error_type`, `message`, `column`, `value`, and `suggestion` fields to help pinpoint the issue.
+</Tip>

@@ -1,97 +1,114 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "NetBox TurboBulk"
+description: "High-performance bulk data operations for NetBox Cloud and NetBox Enterprise — insert, upsert, delete, and export millions of objects at tens of thousands per second."
 ---
 
-## Setting up
+NetBox TurboBulk is a Python client library and server-side plugin that dramatically accelerates bulk data operations in NetBox. Where the REST API handles hundreds of objects per second, TurboBulk handles tens of thousands — making it the right tool for initial data loads, CMDB syncs, migrations, and large-scale exports.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="bolt" href="/quickstart">
+    Get running in 5 minutes — install the client, set your credentials, and run your first bulk insert.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Installation" icon="download" href="/installation">
+    Install via pip with optional Parquet support for maximum throughput.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Python Client Reference" icon="python" href="/api/client">
+    Complete reference for all `TurboBulkClient` methods, parameters, and return types.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="HTTP API Reference" icon="code" href="/api/endpoints/load">
+    Direct HTTP endpoint documentation for load, delete, export, and job status.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What TurboBulk does
 
-Everything you need to create world-class documentation.
+TurboBulk bypasses NetBox's per-object REST processing pipeline and writes directly to the database using bulk SQL operations. This yields a step-change in throughput:
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+| Operation | REST API | TurboBulk |
+|-----------|----------|-----------|
+| Insert 10,000 devices | ~30 minutes | ~5 seconds |
+| Export 500,000 rows | Not practical | ~30 seconds |
+| Upsert from CMDB sync | Hours | Minutes |
 
-## Need inspiration?
+<Note>
+TurboBulk requires **NetBox Cloud or NetBox Enterprise** with the TurboBulk plugin enabled. Write operations (load, delete) are disabled by default — contact your administrator to enable them.
+</Note>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## When to use TurboBulk
+
+<CardGroup cols={2}>
+  <Card title="Initial data population" icon="database">
+    Loading more than 1,000 objects into a new or existing NetBox instance.
+  </Card>
+  <Card title="CMDB synchronization" icon="rotate">
+    Regular full or incremental syncs from external configuration management systems.
+  </Card>
+  <Card title="Data migration" icon="arrow-right-arrow-left">
+    Moving data between NetBox instances or importing from legacy systems.
+  </Card>
+  <Card title="Bulk exports" icon="file-export">
+    Exporting large datasets for analytics, reporting, or downstream processing.
+  </Card>
+</CardGroup>
+
+## Get started
+
+<Steps>
+  <Step title="Install the client">
+    ```bash
+    pip install turbobulk-client
+    ```
+  </Step>
+  <Step title="Set your credentials">
+    ```bash
+    export NETBOX_URL="https://your-instance.cloud.netboxapp.com"
+    export NETBOX_TOKEN="nbt_your-api-token"
+    ```
+  </Step>
+  <Step title="Run your first bulk operation">
+    ```python
+    from turbobulk_client import TurboBulkClient
+    import gzip, json
+
+    client = TurboBulkClient()
+
+    sites = [
+        {'name': f'site-{i}', 'slug': f'site-{i}', 'status': 'active'}
+        for i in range(1000)
+    ]
+
+    with gzip.open('sites.jsonl.gz', 'wt') as f:
+        for site in sites:
+            f.write(json.dumps(site) + '\n')
+
+    result = client.load('dcim.site', 'sites.jsonl.gz')
+    print(f"Inserted {result['data']['rows_inserted']} sites")
+    ```
+  </Step>
+  <Step title="Explore the guides">
+    Learn about [data formats](/guides/data-formats), [validation modes](/guides/validation-modes), [export caching](/guides/export-caching), and [NetBox Branching integration](/guides/branching).
+  </Step>
+</Steps>
+
+## Explore
+
+<CardGroup cols={2}>
+  <Card title="Data formats" icon="file-code" href="/guides/data-formats">
+    JSONL (default, any language) and Parquet (fastest for large datasets).
+  </Card>
+  <Card title="Validation modes" icon="shield-check" href="/guides/validation-modes">
+    Balance speed vs. thoroughness with `none`, `auto`, and `full` modes.
+  </Card>
+  <Card title="Export caching" icon="clock" href="/guides/export-caching">
+    Avoid redundant exports — TurboBulk caches results and returns them instantly when data has not changed.
+  </Card>
+  <Card title="NetBox Branching" icon="code-branch" href="/guides/branching">
+    Stage bulk changes in an isolated branch and merge when ready.
+  </Card>
+  <Card title="Examples" icon="flask" href="/examples/overview">
+    Progressive tutorials from a basic site insert to 200K cable connections.
+  </Card>
+  <Card title="Troubleshooting" icon="wrench" href="/reference/troubleshooting">
+    Common errors, FK gotchas, and permission issues.
+  </Card>
+</CardGroup>

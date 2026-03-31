@@ -1,0 +1,319 @@
+---
+title: "Large-scale cabling"
+description: "Load tens of thousands of cables correctly using the two-phase cable-plus-termination pattern, content type IDs for generic FKs, and performance settings for initial migration workloads."
+---
+
+Cables in NetBox are more complex than most objects: a `Cable` record holds metadata (type, status, label, color), while two `CableTermination` records attach each end of the cable to a specific interface, console port, or other terminable object via a generic foreign key. This generic FK requires a `ContentType` ID in addition to the object's own PK.
+
+Loading cables at scale — tens or hundreds of thousands — requires following this two-phase process in strict dependency order, and enabling the right performance settings to avoid unnecessary overhead.
+
+<Warning>
+Use `validation_mode='full'` when loading cables. The default `auto` mode skips cable profile compatibility checks. A `full` dry-run will surface incompatible termination types before you commit a large dataset.
+</Warning>
+
+## Cable connections — the two-phase process
+
+`05_cable_connections.py` demonstrates the correct sequence for creating cables between interfaces.
+
+<Steps>
+  <Step title="Look up the ContentType ID for the terminable object">
+    `CableTermination.termination_type` is a `ContentType` generic FK. You must supply the integer ID of the ContentType for the object type you are terminating (e.g., `dcim.interface`).
+
+    ```python
+    # Get ContentType ID for Interface — required for CableTermination
+    interface_ct_id = client.get_content_type_id('dcim', 'interface')
+    print(f"Interface ContentType ID: {interface_ct_id}")
+    ```
+
+    `get_content_type_id` queries `/api/core/object-types/` and returns the integer ID. Call it once per session and reuse the result.
+  </Step>
+  <Step title="Phase 1 — create Cable records">
+    Create the bare cable records first. Give each cable a unique label so you can retrieve its auto-assigned ID after the insert.
+
+    ```python
+    from common.parquet_utils import create_parquet
+
+    cable_data = {
+        'type': [],
+        'status': [],
+        'label': [],
+        'color': [],
+    }
+
+    for i, (iface_a, iface_b) in enumerate(pairs):
+        label = (
+            f"cable-{iface_a['device']['name']}-{iface_a['name']}"
+            f"-{iface_b['device']['name']}-{iface_b['name']}"
+        )
+        cable_data['type'].append('cat6a')
+        cable_data['status'].append('connected')
+        cable_data['label'].append(label)
+        cable_data['color'].append('0000ff')
+
+    cables_path = Path('/tmp/cables.parquet')
+    create_parquet(cable_data, cables_path)
+
+    result = client.load(
+        model='dcim.cable',
+        data_path=cables_path,
+        mode='insert',
+        verbose=True,
+    )
+    print(f"Created {result.get('data', {}).get('rows_affected', 0)} cables")
+    ```
+  </Step>
+  <Step title="Phase 2 — export Cable records to get their IDs">
+    The database assigns IDs during insert. Export the cables you just created (filter by your label prefix) to retrieve the `id → label` mapping.
+
+    ```python
+    from common.parquet_utils import read_parquet
+
+    export_result = client.export(
+        model='dcim.cable',
+        filters={'label__startswith': 'cable-'},
+        fields=['id', 'label'],
+        output_path=Path('/tmp/cables_export.parquet'),
+        format='parquet',
+        verbose=False,
+    )
+
+    cable_export = read_parquet(export_result['path'])
+    label_to_id = dict(zip(cable_export['label'], cable_export['id']))
+    print(f"Retrieved {len(label_to_id)} cable IDs")
+    ```
+  </Step>
+  <Step title="Phase 3 — create CableTermination records">
+    For every cable, create two `CableTermination` rows: one for the A side and one for the B side. Each row needs the cable's integer PK (`cable_id`), the end designation (`A` or `B`), the ContentType ID for the terminated object type (`termination_type_id`), and the terminated object's own PK (`termination_id`).
+
+    ```python
+    termination_data = {
+        'cable_id': [],           # FK to dcim.cable
+        'cable_end': [],          # 'A' or 'B'
+        'termination_type_id': [], # ContentType ID for the terminated object
+        'termination_id': [],     # PK of the terminated object (e.g., interface)
+    }
+
+    for iface_a, iface_b in pairs:
+        label = (
+            f"cable-{iface_a['device']['name']}-{iface_a['name']}"
+            f"-{iface_b['device']['name']}-{iface_b['name']}"
+        )
+        cable_id = label_to_id.get(label)
+        if cable_id is None:
+            print(f"Warning: no cable ID found for {label}")
+            continue
+
+        # A-side termination
+        termination_data['cable_id'].append(cable_id)
+        termination_data['cable_end'].append('A')
+        termination_data['termination_type_id'].append(interface_ct_id)
+        termination_data['termination_id'].append(iface_a['id'])
+
+        # B-side termination
+        termination_data['cable_id'].append(cable_id)
+        termination_data['cable_end'].append('B')
+        termination_data['termination_type_id'].append(interface_ct_id)
+        termination_data['termination_id'].append(iface_b['id'])
+
+    terminations_path = Path('/tmp/cable_terminations.parquet')
+    create_parquet(termination_data, terminations_path)
+
+    result = client.load(
+        model='dcim.cabletermination',
+        data_path=terminations_path,
+        mode='insert',
+        verbose=True,
+    )
+    print(f"Created {result.get('data', {}).get('rows_affected', 0)} terminations")
+    ```
+  </Step>
+</Steps>
+
+## GPU datacenter cabling — large-scale iterative design
+
+`06_gpu_datacenter_cabling.py` extends the two-phase pattern to a full spine-leaf GPU cluster with up to ~200K cables. It supports an iterative design loop: push a cabling design, review it in the NetBox UI, delete it, modify the topology parameters, and push again.
+
+### Topology overview
+
+The default topology (8 pods) produces approximately 35,000–40,000 cables:
+
+| Layer | Default count |
+|-------|--------------|
+| Pods | 8 |
+| Spine switches per pod | 4 |
+| Leaf (ToR) switches per pod | 32 |
+| GPU servers per leaf | 16 |
+| NICs per GPU server | 8 |
+
+Scale to ~175K cables with `--pods 40`.
+
+### The iterative design workflow
+
+```bash
+# 1. Create infrastructure (site, manufacturer, device types, roles)
+python 06_gpu_datacenter_cabling.py setup --url $NETBOX_URL --token $NETBOX_TOKEN
+
+# 2. Create devices and interfaces (~35K interfaces for default topology)
+python 06_gpu_datacenter_cabling.py devices
+
+# 3. Push initial cabling design
+python 06_gpu_datacenter_cabling.py push
+
+# 4. Review in NetBox UI, then delete cables for redesign
+python 06_gpu_datacenter_cabling.py delete
+
+# 5. Adjust topology flags and push the revised design
+python 06_gpu_datacenter_cabling.py push --pods 16 --nics-per-gpu-server 4
+
+# 6. Clean up when done
+python 06_gpu_datacenter_cabling.py teardown
+```
+
+### Loading cables in the GPU workflow
+
+The `push` command follows the same three phases as `05_cable_connections.py`, but operates on the full topology-generated dataset:
+
+```python
+# Get ContentType ID for interface (call once)
+ct_id = client.get_content_type_id('dcim', 'interface')
+
+# Generate cables from topology
+cables, terminations = topo.generate_cables(interface_map, ct_id)
+print(f"Generated {len(cables['label']):,} cables")
+print(f"Generated {len(terminations['cable_id']):,} termination records")
+
+# Phase 1: Load cable records
+cables_path = Path('/tmp/gpu_dc_cables.parquet')
+create_parquet(cables, cables_path)
+
+start = time.time()
+result = client.load('dcim.cable', cables_path, mode='insert', verbose=True)
+duration = time.time() - start
+rows = result.get('data', {}).get('rows_affected', 0)
+print(f"Loaded {rows:,} cables in {duration:.1f}s ({rows/duration:.0f} cables/sec)")
+
+# Phase 2: Export to get cable IDs
+export_result = client.export(
+    model='dcim.cable',
+    filters={'label__startswith': topo.prefix},
+    fields=['id', 'label'],
+    output_path=Path('/tmp/gpu_dc_cables_export.parquet'),
+    format='parquet',
+    verbose=False,
+)
+cable_export = read_parquet(export_result['path'])
+label_to_id = dict(zip(cable_export['label'], cable_export['id']))
+
+# Phase 3: Update terminations with actual cable IDs and load
+updated_terminations = topo.update_terminations_with_cable_ids(terminations, label_to_id)
+terms_path = Path('/tmp/gpu_dc_terminations.parquet')
+create_parquet(updated_terminations, terms_path)
+
+result = client.load('dcim.cabletermination', terms_path, mode='insert', verbose=True)
+```
+
+### Deleting cables for redesign
+
+Delete terminations before cables — terminations hold an FK to the cable record:
+
+```python
+from common.parquet_utils import create_pk_parquet, read_parquet
+
+# Export and delete terminations first
+term_export = client.export(
+    model='dcim.cabletermination',
+    filters={'cable_id__in': cable_ids},
+    fields=['id'],
+    output_path=Path('/tmp/delete_terminations.parquet'),
+    verbose=False,
+)
+term_data = read_parquet(term_export['path'])
+term_ids = term_data.get('id', [])
+
+if term_ids:
+    term_delete_path = Path('/tmp/delete_term_ids.parquet')
+    create_pk_parquet(term_ids, term_delete_path)
+    client.delete('dcim.cabletermination', term_delete_path, verbose=True)
+
+# Then delete the cables
+delete_path = Path('/tmp/delete_cable_ids.parquet')
+create_pk_parquet(cable_ids, delete_path)
+client.delete('dcim.cable', delete_path, verbose=True)
+```
+
+## Dependency order
+
+Always load objects in this order to avoid FK constraint violations:
+
+1. Sites, Manufacturers, Tags
+2. Device Types, Device Roles
+3. Racks (requires Site)
+4. Devices (requires Site, DeviceType, Role)
+5. Interfaces, console ports, power ports (require Device)
+6. **Cables** (standalone, no FK to interfaces)
+7. **CableTerminations** (require Cable + terminable object)
+
+## Performance tips for large cable loads
+
+### Use Parquet for 100K+ cables
+
+Parquet's columnar encoding is significantly more compact than JSONL for large numeric datasets. The cable termination table in particular consists almost entirely of integers (four integer columns per row), making Parquet the clear choice:
+
+```python
+# Column-oriented dict → Parquet (preferred for large cable datasets)
+from common.parquet_utils import create_parquet
+
+termination_data = {
+    'cable_id': [1, 1, 2, 2, ...],          # list of ints
+    'cable_end': ['A', 'B', 'A', 'B', ...],
+    'termination_type_id': [ct_id, ...],
+    'termination_id': [iface_id_1, ...],
+}
+create_parquet(termination_data, Path('/tmp/terminations.parquet'))
+```
+
+### Disable `rebuild_cable_paths` during load
+
+NetBox rebuilds cable path traces after every cable insert by default. For initial migration, disable this post-hook and run the rebuild once after all cables and terminations are loaded:
+
+```python
+result = client.load(
+    model='dcim.cabletermination',
+    data_path=terminations_path,
+    mode='insert',
+    post_hooks={'rebuild_cable_paths': False},
+    verbose=True,
+)
+
+# After all cables are loaded, rebuild paths once via the NetBox UI or API
+```
+
+### Disable changelogs for initial migration
+
+If you do not need an audit trail for the initial data load, disabling `ObjectChange` record creation reduces write overhead:
+
+```python
+result = client.load(
+    model='dcim.cable',
+    data_path=cables_path,
+    mode='insert',
+    create_changelogs=False,
+    dispatch_events=False,  # Also skip event dispatch for bulk loads
+    verbose=True,
+)
+```
+
+Re-enable both for ongoing operational changes once the initial migration is complete.
+
+## Expected throughput
+
+Throughput depends on hardware, NetBox version, and database configuration. Representative numbers on a mid-range server:
+
+| Operation | Typical throughput |
+|-----------|--------------------|
+| Insert (cables, terminations) | 8,000–15,000 rows/sec |
+| Upsert | 6,000–12,000 rows/sec |
+| Delete | 4,000–8,000 rows/sec |
+| Export | 15,000–25,000 rows/sec |
+
+A 200K-cable design (400K termination records) completes in roughly 30–90 seconds depending on the above factors.

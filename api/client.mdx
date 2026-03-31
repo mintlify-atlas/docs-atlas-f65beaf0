@@ -1,0 +1,634 @@
+---
+title: "TurboBulkClient"
+description: "Python client for TurboBulk bulk data operations"
+---
+
+## Constructor
+
+```python
+TurboBulkClient(base_url=None, token=None, verify_ssl=True)
+```
+
+Initializes the TurboBulk client. Connection settings can be provided as arguments or via environment variables.
+
+<ParamField path="base_url" type="string">
+  NetBox base URL (e.g., `https://your-instance.cloud.netboxapp.com`). Falls back to the `NETBOX_URL` environment variable if not provided.
+</ParamField>
+
+<ParamField path="token" type="string">
+  API authentication token. Falls back to the `NETBOX_TOKEN` environment variable if not provided. v2 tokens start with `nbt_`.
+</ParamField>
+
+<ParamField path="verify_ssl" type="boolean" default="true">
+  Whether to verify SSL certificates when making requests.
+</ParamField>
+
+```python
+# From environment variables
+client = TurboBulkClient()
+
+# With explicit credentials
+client = TurboBulkClient(
+    base_url='https://your-instance.cloud.netboxapp.com',
+    token='nbt_your-api-token'
+)
+```
+
+---
+
+## Methods
+
+### load
+
+```python
+load(model, data_path, mode='insert', conflict_fields=None, conflict_constraint=None,
+     validation_mode='auto', post_hooks=None, create_changelogs=True,
+     dispatch_events=None, branch=None, dry_run=False, wait=True,
+     poll_interval=1.0, timeout=3600, verbose=True)
+```
+
+Submits a bulk insert or upsert job. File format is auto-detected from the extension (`.jsonl`, `.jsonl.gz`, `.parquet`).
+
+<ParamField path="model" type="string" required>
+  Model identifier in `app.model` format (e.g., `dcim.device`, `dcim.site`).
+</ParamField>
+
+<ParamField path="data_path" type="string" required>
+  Path to the data file. Accepts JSONL, gzipped JSONL, or Parquet — format is auto-detected.
+</ParamField>
+
+<ParamField path="mode" type="string" default="insert">
+  Load mode: `'insert'` to create new records or `'upsert'` to insert or update on conflict.
+</ParamField>
+
+<ParamField path="conflict_fields" type="string[]">
+  Field names used to detect conflicts during upsert. Defaults to the primary key when not set.
+</ParamField>
+
+<ParamField path="conflict_constraint" type="string">
+  Named database constraint for expression-based conflict detection. Overrides `conflict_fields` when provided.
+</ParamField>
+
+<ParamField path="validation_mode" type="string" default="auto">
+  Validation behavior: `'none'` skips validation for maximum speed, `'auto'` applies common checks (default), `'full'` runs all validations.
+</ParamField>
+
+<ParamField path="post_hooks" type="object">
+  Dict of post-operation hooks to enable or disable. For example: `{'fix_denormalized': True, 'rebuild_search_index': True}`.
+</ParamField>
+
+<ParamField path="create_changelogs" type="boolean" default="true">
+  Whether to generate `ObjectChange` records for the operation.
+</ParamField>
+
+<ParamField path="dispatch_events" type="boolean">
+  Override the global event dispatch setting. `True` dispatches webhooks and event rules, `False` skips them, `None` uses the global configuration.
+</ParamField>
+
+<ParamField path="branch" type="string">
+  Target branch name for loading data into a NetBox branch. Requires the `netbox-branching` plugin.
+</ParamField>
+
+<ParamField path="dry_run" type="boolean" default="false">
+  When `True`, validates data without committing any changes.
+</ParamField>
+
+<ParamField path="wait" type="boolean" default="true">
+  When `True`, blocks until the job completes and returns the final result. When `False`, returns immediately after job submission with the job ID.
+</ParamField>
+
+<ParamField path="poll_interval" type="number" default="1.0">
+  Seconds between job status polls when `wait=True`.
+</ParamField>
+
+<ParamField path="timeout" type="number" default="3600">
+  Maximum seconds to wait for job completion before raising an error.
+</ParamField>
+
+<ParamField path="verbose" type="boolean" default="true">
+  When `True`, prints progress messages to stdout.
+</ParamField>
+
+<ResponseField name="result" type="object">
+  Job result dict. For a completed load, includes `status`, `rows_affected`, and `duration_seconds`. For a `dry_run`, includes `valid`, `rows`, `errors`, and `warnings`.
+</ResponseField>
+
+```python
+# Basic insert
+result = client.load('dcim.site', 'sites.jsonl.gz')
+print(f"Inserted {result['data']['rows_inserted']} rows")
+
+# Upsert with conflict detection and hooks
+result = client.load(
+    'dcim.device',
+    'devices.jsonl.gz',
+    mode='upsert',
+    conflict_fields=['name'],
+    validation_mode='auto',
+    post_hooks={
+        'fix_denormalized': True,
+        'rebuild_search_index': True,
+    },
+    create_changelogs=True,
+    dispatch_events=None,
+)
+
+# Load into a branch
+result = client.load(
+    'dcim.device',
+    'devices.jsonl.gz',
+    branch='my-feature-branch'
+)
+```
+
+---
+
+### delete
+
+```python
+delete(model, data_path, key_fields=None, cascade_nullable_fks=True,
+       create_changelogs=True, dispatch_events=None, branch=None,
+       dry_run=False, wait=True, poll_interval=1.0, timeout=3600, verbose=True)
+```
+
+Submits a bulk delete job. The data file must contain the key field(s) identifying records to delete — typically an `id` column.
+
+<ParamField path="model" type="string" required>
+  Model identifier in `app.model` format (e.g., `dcim.site`).
+</ParamField>
+
+<ParamField path="data_path" type="string" required>
+  Path to the data file with keys to delete. Accepts JSONL, gzipped JSONL, or Parquet.
+</ParamField>
+
+<ParamField path="key_fields" type="string[]">
+  Field names to match records for deletion. Defaults to the primary key when not set.
+</ParamField>
+
+<ParamField path="cascade_nullable_fks" type="boolean" default="true">
+  When `True`, clears nullable foreign key references to the deleted records before deletion to avoid constraint errors.
+</ParamField>
+
+<ParamField path="create_changelogs" type="boolean" default="true">
+  Whether to generate `ObjectChange` records for the operation.
+</ParamField>
+
+<ParamField path="dispatch_events" type="boolean">
+  Override the global event dispatch setting. `True` dispatches webhooks and event rules, `False` skips them, `None` uses the global configuration.
+</ParamField>
+
+<ParamField path="branch" type="string">
+  Target branch name. Requires the `netbox-branching` plugin.
+</ParamField>
+
+<ParamField path="dry_run" type="boolean" default="false">
+  When `True`, validates and counts matching rows without deleting anything.
+</ParamField>
+
+<ParamField path="wait" type="boolean" default="true">
+  When `True`, blocks until the job completes.
+</ParamField>
+
+<ParamField path="poll_interval" type="number" default="1.0">
+  Seconds between job status polls.
+</ParamField>
+
+<ParamField path="timeout" type="number" default="3600">
+  Maximum seconds to wait before raising an error.
+</ParamField>
+
+<ParamField path="verbose" type="boolean" default="true">
+  When `True`, prints progress messages to stdout.
+</ParamField>
+
+<ResponseField name="result" type="object">
+  Job result dict. For a completed delete, includes `status` and `rows_deleted`. For a `dry_run`, includes `valid`, `rows`, and `fks_would_nullify`.
+</ResponseField>
+
+```python
+result = client.delete(
+    'dcim.site',
+    'site_ids.jsonl.gz',
+    cascade_nullable_fks=True,
+)
+print(f"Deleted {result['data']['rows_deleted']} rows")
+```
+
+---
+
+### export
+
+```python
+export(model, filters=None, fields=None, include_custom_fields=True,
+       include_tags=True, format='jsonl', output_path=None,
+       force_refresh=False, check_cache_only=False, client_cache_key=None,
+       wait=True, poll_interval=1.0, timeout=3600, verbose=True)
+```
+
+Exports data from NetBox to a JSONL or Parquet file. Supports server-side caching: if the underlying data hasn't changed, the cached file is returned immediately without creating a new job.
+
+<ParamField path="model" type="string" required>
+  Model identifier in `app.model` format (e.g., `dcim.device`).
+</ParamField>
+
+<ParamField path="filters" type="object">
+  Dict of filter parameters applied server-side (e.g., `{'site_id': 1, 'status': 'active'}`).
+</ParamField>
+
+<ParamField path="fields" type="string[]">
+  Specific fields to include in the export. Exports all fields when not set.
+</ParamField>
+
+<ParamField path="include_custom_fields" type="boolean" default="true">
+  Whether to include the `custom_field_data` column.
+</ParamField>
+
+<ParamField path="include_tags" type="boolean" default="true">
+  Whether to include the `tags` column.
+</ParamField>
+
+<ParamField path="format" type="string" default="jsonl">
+  Export format: `'jsonl'` (gzipped JSONL, default) or `'parquet'`.
+</ParamField>
+
+<ParamField path="output_path" type="string">
+  File path to save the exported data. Defaults to a temporary file when not set.
+</ParamField>
+
+<ParamField path="force_refresh" type="boolean" default="false">
+  When `True`, bypasses the server cache and generates a fresh export.
+</ParamField>
+
+<ParamField path="check_cache_only" type="boolean" default="false">
+  When `True`, only checks cache status and returns without creating a job or downloading data.
+</ParamField>
+
+<ParamField path="client_cache_key" type="string">
+  The client's cached version key. When it matches the server's current key, the server returns HTTP 304 (Not Modified).
+</ParamField>
+
+<ParamField path="wait" type="boolean" default="true">
+  When `True`, blocks until the export job completes and the file is downloaded.
+</ParamField>
+
+<ParamField path="poll_interval" type="number" default="1.0">
+  Seconds between job status polls.
+</ParamField>
+
+<ParamField path="timeout" type="number" default="3600">
+  Maximum seconds to wait before raising an error.
+</ParamField>
+
+<ParamField path="verbose" type="boolean" default="true">
+  When `True`, prints progress messages to stdout.
+</ParamField>
+
+<ResponseField name="result" type="object">
+  Export result dict. Shape varies by outcome:
+
+  <Expandable title="properties">
+    <ResponseField name="cached" type="boolean">
+      Whether the result came from the server cache.
+    </ResponseField>
+    <ResponseField name="cache_key" type="string">
+      Cache key for the exported data. Store this and pass as `client_cache_key` on subsequent calls to receive a 304 when data is unchanged.
+    </ResponseField>
+    <ResponseField name="path" type="string">
+      Local file path where the exported data was saved.
+    </ResponseField>
+    <ResponseField name="job_id" type="string">
+      Job UUID. Present on cache miss when a new export job was created.
+    </ResponseField>
+    <ResponseField name="row_count" type="number">
+      Number of exported rows. Present on cache hit.
+    </ResponseField>
+    <ResponseField name="data_changed" type="boolean">
+      Whether the data has changed since the last export. Present when `check_cache_only=True`.
+    </ResponseField>
+    <ResponseField name="status_code" type="number">
+      HTTP status code from the server: `200` for a cache hit, `202` for a new job, `304` when the client's cache key is current.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+```python
+# Export as JSONL (default, gzipped)
+result = client.export(
+    'dcim.device',
+    filters={'site_id': 1, 'status': 'active'},
+    fields=['id', 'name', 'site_id', 'status'],
+)
+print(f"Saved to: {result['path']}")
+
+# Export as Parquet for maximum throughput
+result = client.export(
+    'dcim.device',
+    filters={'site_id': 1},
+    format='parquet',
+    output_path='devices.parquet',
+)
+
+# Second export returns cached file if data unchanged
+result = client.export('dcim.device')
+
+# Force fresh export
+result = client.export('dcim.device', force_refresh=True)
+
+# Check cache status without downloading
+result = client.export('dcim.device', check_cache_only=True)
+```
+
+---
+
+### validate
+
+```python
+validate(model, data_path, mode='insert', conflict_fields=None,
+         validation_mode='auto', wait=True, poll_interval=1.0,
+         timeout=3600, verbose=True)
+```
+
+Validates a data file without committing any changes. This is a convenience wrapper around `load(..., dry_run=True)`.
+
+<ParamField path="model" type="string" required>
+  Model identifier in `app.model` format (e.g., `dcim.device`).
+</ParamField>
+
+<ParamField path="data_path" type="string" required>
+  Path to the data file. Accepts JSONL, gzipped JSONL, or Parquet.
+</ParamField>
+
+<ParamField path="mode" type="string" default="insert">
+  Load mode to validate against: `'insert'` or `'upsert'`.
+</ParamField>
+
+<ParamField path="conflict_fields" type="string[]">
+  Fields for upsert conflict detection.
+</ParamField>
+
+<ParamField path="validation_mode" type="string" default="auto">
+  Validation depth: `'none'`, `'auto'`, or `'full'`.
+</ParamField>
+
+<ParamField path="wait" type="boolean" default="true">
+  When `True`, blocks until validation completes.
+</ParamField>
+
+<ParamField path="poll_interval" type="number" default="1.0">
+  Seconds between job status polls.
+</ParamField>
+
+<ParamField path="timeout" type="number" default="3600">
+  Maximum seconds to wait before raising an error.
+</ParamField>
+
+<ParamField path="verbose" type="boolean" default="true">
+  When `True`, prints progress messages to stdout.
+</ParamField>
+
+<ResponseField name="result" type="object">
+  Validation result dict with `valid` (boolean), `rows` (count), `errors` (list), and `warnings` (list).
+</ResponseField>
+
+```python
+result = client.validate('dcim.site', 'sites.jsonl.gz')
+if result.get('data', {}).get('valid'):
+    print("Validation passed!")
+else:
+    print("Errors:", result.get('data', {}).get('errors'))
+```
+
+---
+
+### get_template
+
+```python
+get_template(model, include_optional=False)
+```
+
+Returns a template dict with all required fields for a model, populated with example or default values. Useful for understanding the expected data shape before creating a data file.
+
+Foreign key fields use the `_id` suffix format required by TurboBulk.
+
+<ParamField path="model" type="string" required>
+  Model identifier in `app.model` format (e.g., `dcim.device`, `dcim.site`).
+</ParamField>
+
+<ParamField path="include_optional" type="boolean" default="false">
+  When `True`, includes optional (nullable) fields in addition to required ones.
+</ParamField>
+
+<ResponseField name="template" type="object">
+  Dict with field names as keys and example or default values. FK fields use the `_id` suffix.
+</ResponseField>
+
+```python
+template = client.get_template('dcim.site')
+# {'name': '', 'slug': '', 'status': 'active', ...}
+
+template_full = client.get_template('dcim.site', include_optional=True)
+```
+
+---
+
+### get_models
+
+```python
+get_models()
+```
+
+Lists all models available for bulk operations.
+
+<ResponseField name="models" type="object[]">
+  List of model info dicts, each containing `app_label`, `model_name`, and related metadata.
+</ResponseField>
+
+```python
+models = client.get_models()
+for m in models:
+    print(m['app_label'], m['model_name'])
+```
+
+---
+
+### get_model_schema
+
+```python
+get_model_schema(model)
+```
+
+Returns the detailed schema for a specific model, including field definitions, types, constraints, and foreign key relationships.
+
+<ParamField path="model" type="string" required>
+  Model identifier in `app.model` format (e.g., `dcim.device`, `dcim.site`).
+</ParamField>
+
+<ResponseField name="schema" type="object">
+  Schema dict containing a `fields` list and constraint information.
+</ResponseField>
+
+```python
+schema = client.get_model_schema('dcim.device')
+for field in schema['fields']:
+    print(field['name'], field['type'])
+```
+
+---
+
+### check_export_cache
+
+```python
+check_export_cache(model, filters=None, fields=None, include_custom_fields=True,
+                   include_tags=True, format='jsonl', client_cache_key=None)
+```
+
+Checks whether a cached export exists for the given parameters without creating a job or downloading data. Convenience wrapper around `export(..., check_cache_only=True)`.
+
+<ParamField path="model" type="string" required>
+  Model identifier in `app.model` format.
+</ParamField>
+
+<ParamField path="filters" type="object">
+  Filter parameters to match the target export.
+</ParamField>
+
+<ParamField path="fields" type="string[]">
+  Specific fields to match the target export.
+</ParamField>
+
+<ParamField path="include_custom_fields" type="boolean" default="true">
+  Whether to include custom fields in the cache lookup.
+</ParamField>
+
+<ParamField path="include_tags" type="boolean" default="true">
+  Whether to include tags in the cache lookup.
+</ParamField>
+
+<ParamField path="format" type="string" default="jsonl">
+  Export format: `'jsonl'` or `'parquet'`.
+</ParamField>
+
+<ParamField path="client_cache_key" type="string">
+  The client's cached version key. When it matches the server's current key, returns `status_code: 304`.
+</ParamField>
+
+<ResponseField name="result" type="object">
+  Cache status dict. On a hit: `{'cached': True, 'cache_key': '...', 'download_url': '...', ...}`. On a miss: `{'cached': False, 'data_changed': True, ...}`. When the client key matches: `{'status_code': 304, ...}`.
+</ResponseField>
+
+```python
+cache_status = client.check_export_cache('dcim.device', filters={'site_id': 1})
+if cache_status.get('cached'):
+    print("Cache is valid, cache key:", cache_status['cache_key'])
+else:
+    print("Cache miss, data has changed")
+```
+
+---
+
+### get_job_status
+
+```python
+get_job_status(job_id)
+```
+
+Returns the current status of a bulk operation job.
+
+<ParamField path="job_id" type="string" required>
+  Job UUID returned when a job is submitted.
+</ParamField>
+
+<ResponseField name="status" type="object">
+  Job status dict containing `status`, `data`, `duration_seconds`, and related fields.
+</ResponseField>
+
+```python
+# Submit without waiting
+result = client.load('dcim.site', 'sites.jsonl.gz', wait=False)
+job_id = result['job_id']
+
+# Poll manually
+status = client.get_job_status(job_id)
+print(status['status'])  # 'pending', 'running', 'completed', 'errored'
+```
+
+---
+
+### rest_get
+
+```python
+rest_get(endpoint, params=None)
+```
+
+Makes a GET request to the NetBox REST API using the client's authentication.
+
+<ParamField path="endpoint" type="string" required>
+  API endpoint path (e.g., `'/api/dcim/sites/'`). A leading slash is added automatically if omitted.
+</ParamField>
+
+<ParamField path="params" type="object">
+  Query parameters to include in the request.
+</ParamField>
+
+<ResponseField name="response" type="object">
+  Parsed JSON response from the NetBox REST API.
+</ResponseField>
+
+```python
+data = client.rest_get('/api/dcim/sites/', params={'status': 'active'})
+print(data['count'], 'active sites')
+```
+
+---
+
+### rest_get_all
+
+```python
+rest_get_all(endpoint, params=None)
+```
+
+Fetches all results from a paginated NetBox REST API endpoint, handling pagination automatically.
+
+<ParamField path="endpoint" type="string" required>
+  API endpoint path (e.g., `'/api/dcim/sites/'`).
+</ParamField>
+
+<ParamField path="params" type="object">
+  Query parameters to include in the request.
+</ParamField>
+
+<ResponseField name="results" type="object[]">
+  Flat list of all result objects across all pages.
+</ResponseField>
+
+```python
+all_sites = client.rest_get_all('/api/dcim/sites/')
+print(f"Total sites: {len(all_sites)}")
+```
+
+---
+
+### get_content_type_id
+
+```python
+get_content_type_id(app_label, model)
+```
+
+Returns the `ContentType` ID for a model. Useful when populating `CableTermination` and other generic foreign key fields that require a content type ID.
+
+<ParamField path="app_label" type="string" required>
+  App label (e.g., `'dcim'`).
+</ParamField>
+
+<ParamField path="model" type="string" required>
+  Model name in lowercase (e.g., `'interface'`).
+</ParamField>
+
+<ResponseField name="id" type="number">
+  The integer `ContentType` ID for the specified model.
+</ResponseField>
+
+```python
+ct_id = client.get_content_type_id('dcim', 'interface')
+# Use ct_id as the termination_type_id value in cable termination data
+```

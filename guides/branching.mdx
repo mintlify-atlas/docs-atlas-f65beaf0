@@ -1,0 +1,213 @@
+---
+title: "NetBox Branching integration"
+description: "Use TurboBulk with netbox-branching to stage bulk data changes in an isolated branch before merging to production."
+---
+
+TurboBulk integrates with [netbox-branching](https://github.com/netbox-community/netbox-branching), enabling branch-aware bulk operations. You can load thousands of objects into an isolated branch, review the changes in the NetBox UI, and merge to production when satisfied — or discard the branch entirely if something is wrong.
+
+## Prerequisites
+
+- **NetBox Branching enabled** — your NetBox Cloud or Enterprise instance must have netbox-branching installed. Contact NetBox Labs support if you need this feature.
+- **API token** with permissions for the target models and for branching operations.
+- The branch must be created and reach `READY` state before you can run TurboBulk operations against it.
+
+## Quick start
+
+<Steps>
+  <Step title="Create a branch">
+    Create the branch via the NetBox Branching API:
+
+    ```bash
+    curl -X POST -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{"name": "datacenter-migration", "description": "Migrating DC1 to DC2"}' \
+      "https://your-instance.cloud.netboxapp.com/api/plugins/netbox-branching/branches/"
+    ```
+  </Step>
+
+  <Step title="Wait for READY state">
+    Poll the branch until its status becomes `ready`:
+
+    ```bash
+    curl -H "Authorization: Bearer $TOKEN" \
+      "https://your-instance.cloud.netboxapp.com/api/plugins/netbox-branching/branches/?name=datacenter-migration"
+    ```
+
+    The branch moves through `provisioning` → `ready`. Do not submit TurboBulk operations until the branch is `ready`.
+  </Step>
+
+  <Step title="Bulk load to the branch">
+    Pass the branch name in the `branch` parameter:
+
+    <CodeGroup>
+
+    ```python Python
+    from turbobulk_client import TurboBulkClient
+
+    client = TurboBulkClient()
+    result = client.load(
+        'dcim.device',
+        'devices.jsonl.gz',
+        branch='datacenter-migration'
+    )
+    print(f"Loaded {result['data']['rows_inserted']} rows to branch")
+    ```
+
+    ```bash curl
+    curl -X POST -H "Authorization: Bearer $TOKEN" \
+      -F "model=dcim.device" \
+      -F "mode=insert" \
+      -F "branch=datacenter-migration" \
+      -F "file=@devices.parquet" \
+      "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/load/"
+    ```
+
+    </CodeGroup>
+  </Step>
+
+  <Step title="Review in NetBox UI">
+    Navigate to the branch in NetBox to view:
+    - All objects created, modified, or deleted
+    - Conflict status with the main schema
+    - Diff view showing before and after values
+  </Step>
+
+  <Step title="Merge to main">
+    When satisfied with the changes, merge the branch:
+
+    ```bash
+    curl -X POST -H "Authorization: Bearer $TOKEN" \
+      "https://your-instance.cloud.netboxapp.com/api/plugins/netbox-branching/branches/{branch_id}/merge/"
+    ```
+
+    The TurboBulk data is now in the main schema.
+  </Step>
+</Steps>
+
+## How it works internally
+
+### Schema routing
+
+When you specify a `branch` parameter, TurboBulk:
+
+1. Validates that the branch exists and is in `READY` state
+2. Activates the branch context, routing all operations to the branch's PostgreSQL schema
+3. Runs the bulk operation in isolation from the main schema
+4. Generates **ChangeDiff** records used for merge conflict detection
+
+### ChangeDiff records
+
+Each created, updated, or deleted object produces a `ChangeDiff` record that captures the original and modified states. These records power the branch comparison and merge UI in NetBox.
+
+### Conflict detection
+
+TurboBulk automatically detects conflicts with main after generating ChangeDiffs. Conflicts are flagged when:
+
+- An object you modified in the branch was also modified in main
+- An object you deleted in the branch was modified in main
+- An object you created has a conflicting unique constraint in main
+
+## Supported operations
+
+### Insert to branch
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -F "model=dcim.device" \
+  -F "mode=insert" \
+  -F "branch=my-branch" \
+  -F "file=@devices.parquet" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/load/"
+```
+
+Creates new objects in the branch. ChangeDiffs are created with `action=create`.
+
+### Upsert to branch
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -F "model=dcim.device" \
+  -F "mode=upsert" \
+  -F "conflict_fields=name" \
+  -F "branch=my-branch" \
+  -F "file=@devices.parquet" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/load/"
+```
+
+Inserts new objects and updates existing ones. ChangeDiffs use `action=create` for new objects and `action=update` (with `original_data`) for modified ones.
+
+### Delete from branch
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -F "model=dcim.device" \
+  -F "branch=my-branch" \
+  -F "file=@device_ids.parquet" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/delete/"
+```
+
+Deletes objects from the branch. ChangeDiffs are created with `action=delete` and include `original_data`.
+
+## Workflow examples
+
+### New datacenter provisioning
+
+Stage all objects for a new datacenter in a branch before going live:
+
+```bash
+# 1. Create branch
+curl -X POST ... -d '{"name": "dc2-provisioning"}'
+
+# 2. Load in dependency order
+curl -X POST ... -F "branch=dc2-provisioning" -F "file=@sites.parquet" ...
+curl -X POST ... -F "branch=dc2-provisioning" -F "file=@racks.parquet" ...
+curl -X POST ... -F "branch=dc2-provisioning" -F "file=@devices.parquet" ...
+
+# 3. Review in NetBox UI, then merge
+curl -X POST ... "/api/plugins/netbox-branching/branches/{id}/merge/"
+```
+
+### CMDB sync with review
+
+Load a CMDB delta into a branch for review before applying to production:
+
+```bash
+# 1. Create sync branch
+curl -X POST ... -d '{"name": "cmdb-sync-2024-01"}'
+
+# 2. Upsert changes from CMDB
+curl -X POST ... -F "mode=upsert" -F "branch=cmdb-sync-2024-01" -F "file=@changes.parquet" ...
+
+# 3. Delete removed devices
+curl -X POST ... -F "branch=cmdb-sync-2024-01" -F "file=@deleted.parquet" ...
+
+# 4. Review diff, then merge or discard
+```
+
+### Rollback via branch delete
+
+If something goes wrong, delete the branch to discard all changes. Main is unaffected:
+
+```bash
+curl -X DELETE -H "Authorization: Bearer $TOKEN" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/netbox-branching/branches/{branch_id}/"
+```
+
+## Error handling
+
+| Error | Cause | Resolution |
+|---|---|---|
+| `Branch 'xyz' not found` | Branch doesn't exist | Create the branch first, or check the name spelling |
+| `Branch 'xyz' is not in READY state (status: provisioning)` | Branch is still provisioning | Wait for status to reach `ready` |
+| `netbox-branching plugin not installed` | Feature not enabled on this instance | Contact NetBox Labs support |
+
+## Limitations
+
+- **Branch must pre-exist** — TurboBulk does not create branches. Create via the NetBox UI or branching API before running bulk operations.
+- **Branch must be READY** — operations to branches in `provisioning` or `merging` state are rejected.
+- **No cross-branch operations** — you cannot load to multiple branches in a single request. Submit separate requests per branch.
+- **Export does not support the `branch` parameter** — exports always read from the active schema context.
+
+<Warning>
+Foreign key references must point to objects in the same schema. If you're loading a hierarchy (sites → racks → devices), load each parent model to the branch before loading its children. FKs that reference objects only present in main will fail with a foreign key violation.
+</Warning>

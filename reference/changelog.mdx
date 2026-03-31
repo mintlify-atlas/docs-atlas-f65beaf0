@@ -1,0 +1,141 @@
+---
+title: "Changelog"
+description: "Version history for the TurboBulk client library"
+---
+
+All notable changes to the TurboBulk client are documented here. This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+### v0.1.3
+
+**Released:** 2026-03-25
+
+<Warning>
+  **Breaking change:** Write APIs are now disabled by default on the server. If your instance was relying on the previous default, write operations will begin returning `403 Forbidden` after upgrading. An administrator must explicitly enable writes.
+</Warning>
+
+#### Changed
+
+- **Write APIs disabled by default** — the server `enable_writes` setting now defaults to `False`. Write operations (`load`, `delete`) require an administrator to set `enable_writes: True` in the plugin configuration. Export and read endpoints are unaffected.
+
+  ```python
+  PLUGINS_CONFIG = {
+      'netbox_turbobulk': {
+          'enable_writes': True,
+      }
+  }
+  ```
+
+---
+
+### v0.1.2
+
+**Released:** 2026-03-18
+
+#### Added
+
+- **`?stream=true` parameter on download endpoints** — download endpoints now accept `?stream=true` to bypass presigned URL redirects and stream the file directly through Django. This is useful for browser-based API clients (such as Visual Explorer) where `fetch()` would encounter CORS errors following cross-origin redirects to cloud storage.
+
+  <Note>
+    The Python client does not need this parameter — it handles redirects natively.
+  </Note>
+
+---
+
+### v0.1.1
+
+**Released:** 2026-03-18
+
+#### Fixed
+
+- **Cloud storage downloads** — when NetBox uses cloud storage (S3, GCS, Azure Blob), export downloads now work correctly via HTTP 302 redirects to presigned URLs. Previously, clients received a JSON wrapper `{"download_url": "..."}` instead of the actual file, causing silent data corruption.
+- **Streaming downloads** — downloads now stream to disk via `iter_content()` instead of loading the entire file into memory, significantly reducing memory usage for large exports.
+- **Presigned URL auth** — requests that follow redirects to presigned URLs no longer include the NetBox `Authorization` header, which caused `403` errors on some cloud storage providers.
+
+#### Changed
+
+- `_download_export_file()` now uses `allow_redirects=False` and follows redirects manually in order to strip auth headers before forwarding to presigned URLs.
+- **Minimum compatible server version:** 0.1.1 — the server must return HTTP 302 redirects for cloud storage downloads.
+
+---
+
+### v0.1.0
+
+**Released:** 2025-02-04
+
+<Note>
+  Initial public release of the TurboBulk Python client library.
+</Note>
+
+#### Added
+
+**Core client:**
+
+- `TurboBulkClient` class for interacting with the TurboBulk API
+- `load()` method for bulk insert and upsert operations
+- `delete()` method for bulk delete operations
+- `export()` method for bulk data exports
+- `validate()` convenience method for validating data without committing
+
+**Data format support:**
+
+- JSONL (JSON Lines) as the default format — easy to produce from any language
+- Parquet support for maximum throughput with large datasets
+- Automatic format detection from file extension or content inspection
+
+**Validation:**
+
+- `validation_mode` parameter: `none`, `auto` (default), `full`
+- `validate()` method for testing data before a load operation
+
+**Export caching:**
+
+- Automatic caching of export results when data is unchanged
+- `force_refresh` parameter to bypass the cache
+- `check_cache_only` mode for efficient sync workflows
+- Client-side cache key validation with HTTP 304 support
+
+**Helper methods:**
+
+- `get_models()` — list available models with their schemas
+- `get_template()` — generate a template dict with required fields for a model
+
+**Error handling:**
+
+- `TurboBulkError` — base exception class
+- `JobFailedError` — raised on job failure, includes job result details
+- `ValidationError` — raised for data validation failures
+- `ConnectionError` — raised for network issues
+- `AuthenticationError` — raised for token problems
+
+**Configuration:**
+
+- Environment variable support: `NETBOX_URL`, `NETBOX_TOKEN`
+- SSL verification toggle (`verify_ssl`)
+- Verbose mode for debugging
+
+**Documentation:**
+
+- Comprehensive README with quick-start guide
+- Full API reference
+- User guide with operational runbooks
+- 12 progressive example scripts
+- Troubleshooting guide
+
+**Example scripts:**
+
+| Script | Description |
+|--------|-------------|
+| `01_hello_turbobulk.py` | Basic site insert |
+| `02_device_inventory.py` | Devices with FK resolution |
+| `03_export_transform.py` | ETL workflow |
+| `04_interface_bulk.py` | Bulk interface creation |
+| `05_cable_connections.py` | Cable terminations |
+| `06_gpu_datacenter_cabling.py` | Large-scale cabling (200K cables) |
+| `07_post_hooks.py` | Post-operation hooks |
+| `08_branching_workflow.py` | NetBox Branching integration |
+| `09_cached_exports.py` | Export caching strategies |
+| `10_validation_best_practices.py` | Validation patterns |
+| `11_event_streams.py` | Server-sent events for job progress |
+| `12_format_comparison.py` | JSONL vs Parquet performance comparison |

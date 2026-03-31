@@ -1,0 +1,102 @@
+---
+title: "Installation"
+description: "Install the TurboBulk Python client and configure your credentials."
+---
+
+## Requirements
+
+- **Python 3.10 or later**
+- **NetBox Cloud or NetBox Enterprise** with the TurboBulk plugin enabled
+
+TurboBulk is not available on self-hosted NetBox Community Edition. Contact [NetBox Labs](https://netboxlabs.com) to confirm TurboBulk is enabled on your instance before proceeding.
+
+## Install the package
+
+<CodeGroup>
+
+```bash Basic (JSONL support)
+pip install turbobulk-client
+```
+
+```bash With Parquet support
+pip install turbobulk-client[parquet]
+```
+
+</CodeGroup>
+
+The basic installation includes everything needed to work with JSONL and JSONL.gz files, which is sufficient for most use cases.
+
+Install the `[parquet]` extra if you want to use Apache Parquet files. Parquet delivers the fastest throughput for datasets of 100K rows or more, but requires `pyarrow>=12.0.0`.
+
+## Environment variables
+
+The client reads credentials from environment variables by default. Set these before running any code:
+
+| Variable | Description |
+|---|---|
+| `NETBOX_URL` | Base URL of your NetBox instance, e.g. `https://your-instance.cloud.netboxapp.com` |
+| `NETBOX_TOKEN` | Your API token. Use the full v2 token value including the `nbt_` prefix. |
+
+```bash
+export NETBOX_URL="https://your-instance-name.cloud.netboxapp.com"
+export NETBOX_TOKEN="nbt_your-api-token"
+```
+
+You can also pass these values directly to the constructor if you prefer not to use environment variables:
+
+```python
+from turbobulk_client import TurboBulkClient
+
+client = TurboBulkClient(
+    base_url="https://your-instance-name.cloud.netboxapp.com",
+    token="nbt_your-api-token",
+)
+```
+
+## Authentication
+
+TurboBulk supports two token formats. The client detects the version automatically from the token's format and sets the correct `Authorization` header.
+
+| Token version | Format | Auth header |
+|---|---|---|
+| v2 (default in NetBox 4.5+) | `nbt_<key>.<plaintext>` | `Bearer nbt_<key>.<plaintext>` |
+| v1 (legacy) | 40-character string | `Token <value>` |
+
+### How to get a v2 API token
+
+1. Log in to your NetBox instance.
+2. Navigate to **Admin > API Tokens** (or click your username → **API Tokens**).
+3. Click **Add** to create a new token.
+4. Set permissions appropriate for the models you plan to work with (add, change, and/or delete).
+5. Click **Save**.
+6. Copy the **full token value** displayed on the confirmation screen. It starts with `nbt_` and is shown **only once**.
+
+If you create a token via the NetBox REST API, combine the `key` and `token` fields from the response: `nbt_<key>.<token>`.
+
+## SSL verification
+
+By default, the client verifies SSL certificates. To disable verification (for example, when using a self-signed certificate in a test environment), pass `verify_ssl=False`:
+
+```python
+client = TurboBulkClient(verify_ssl=False)
+```
+
+## Write operations
+
+<Note>
+Write operations (`load` and `delete`) require `enable_writes: True` in the server-side plugin configuration. This setting is **disabled by default**. Contact your NetBox administrator to enable it.
+</Note>
+
+## Verify your setup
+
+After installing and setting your credentials, confirm the client can reach TurboBulk:
+
+```python
+from turbobulk_client import TurboBulkClient
+
+client = TurboBulkClient()
+models = client.get_models()
+print(f"TurboBulk is accessible. {len(models)} models available.")
+```
+
+If this raises an `AuthenticationError`, check that your `NETBOX_TOKEN` is correct and includes the full `nbt_` prefix. If it raises a connection error, verify `NETBOX_URL` points to a reachable instance.

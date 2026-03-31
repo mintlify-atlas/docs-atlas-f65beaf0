@@ -1,0 +1,156 @@
+---
+title: "Validation modes"
+description: "TurboBulk provides three validation modes—none, auto, and full—to balance operation speed against the thoroughness of data checks."
+---
+
+TurboBulk provides three validation modes that control how much application-level logic runs during a bulk operation. Choosing the right mode is a trade-off between throughput and data integrity.
+
+## How TurboBulk validation differs from the REST API
+
+When you create or update objects through the NetBox REST API, data passes through five validation layers:
+
+1. **Field-level validation** — type checking and format constraints
+2. **Cross-field validation** — fields that depend on one another
+3. **Model business logic** — Django `clean()` methods enforcing rules such as "a device must be in the same site as its rack"
+4. **Custom validators** — user-defined validation rules configured in `PLUGINS_CONFIG`
+5. **Database constraints** — foreign keys, unique constraints, NOT NULL
+
+TurboBulk bypasses some of these layers by default for performance. The `validation_mode` parameter controls which layers are active.
+
+## Mode comparison
+
+| Mode | Performance | What gets validated |
+|---|---|---|
+| `none` | Fastest | Database constraints only |
+| `auto` (default) | Fast | Database constraints + IP/prefix hierarchy checks |
+| `full` | Substantially slower | Database constraints + Django model validation (`full_clean()`) |
+
+## Modes in detail
+
+<AccordionGroup>
+  <Accordion title="none — database constraints only">
+    **What runs:**
+    - PostgreSQL constraints: foreign keys, unique constraints, NOT NULL, check constraints
+
+    **What's skipped:**
+    - All application-level validation
+    - Model business logic
+    - IP/prefix hierarchy checks
+
+    **When to use:**
+    - Data comes from a trusted source (another NetBox instance, a validated CMDB)
+    - You've pre-validated the data externally
+    - Maximum speed is critical
+
+    **Risks:**
+    - Data that satisfies database constraints but violates business rules will be accepted. For example, a device can be assigned to a rack in a different site — the database permits it, but it's logically invalid.
+  </Accordion>
+
+  <Accordion title="auto — default mode">
+    **What runs:**
+    - All database constraints
+    - IP address hierarchy validation (parent prefix exists, VRF matches)
+    - Prefix hierarchy validation (parent prefix exists, VRF matches)
+
+    **What's skipped:**
+    - Django model `clean()` methods
+    - Custom validators
+
+    **When to use:**
+    - Normal bulk operations
+    - IP address management workflows
+    - Data from reasonably trusted sources
+
+    **Risks:**
+    - Model-specific business logic is not checked. Complex models such as cables and devices with rack positions may end up in invalid configurations.
+  </Accordion>
+
+  <Accordion title="full — Django model validation">
+    **What runs:**
+    - All database constraints
+    - Django's `full_clean()` method on each object
+    - Model-specific business logic (for example, `Device.clean()`, `Cable.clean()`)
+
+    **What's skipped:**
+    - Custom validators configured in `PLUGINS_CONFIG`
+    - DRF serializer validation
+
+    **When to use:**
+    - Data comes from untrusted or unknown sources
+    - Complex models with important business rules (see table below)
+    - Data integrity is more important than speed
+
+    **Performance note:**
+    Full validation runs Python validation code row by row instead of using bulk SQL operations. For large datasets, consider validating a sample first, or use the REST API for complex models.
+  </Accordion>
+</AccordionGroup>
+
+## Models that benefit from full validation
+
+These models have significant business logic in their `clean()` methods that `auto` mode does not check:
+
+| Model | What `full` validates |
+|---|---|
+| `dcim.cable` | Cable profile compatibility, endpoint validation |
+| `dcim.device` | Site/location/rack consistency, rack position bounds, primary IP assignment |
+| `dcim.interface` | LAG membership rules, parent device consistency |
+| `dcim.consoleport` | Cable connectivity rules |
+| `dcim.powerport` | Power supply chain validation |
+| `circuits.circuittermination` | Endpoint type validation |
+
+## What's always enforced
+
+Regardless of validation mode, database-level constraints are always enforced:
+
+- **Foreign key references** — referenced objects must exist
+- **Unique constraints** — no duplicate values in unique fields
+- **NOT NULL constraints** — required fields must have values
+- **Check constraints** — database-level value constraints
+
+If any of these fail, the entire operation rolls back. There are no partial commits.
+
+## Code examples
+
+**Full validation for cables:**
+
+```python
+from turbobulk_client import TurboBulkClient
+
+client = TurboBulkClient()
+result = client.load(
+    'dcim.cable',
+    'cables.jsonl.gz',
+    validation_mode='full'  # recommended for cables
+)
+```
+
+**No validation for trusted migration data:**
+
+```python
+result = client.load(
+    'dcim.site',
+    'sites.jsonl.gz',
+    validation_mode='none'  # data already validated externally
+)
+```
+
+**Using curl with full validation:**
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -F "model=dcim.cable" \
+  -F "mode=insert" \
+  -F "validation_mode=full" \
+  -F "file=@cables.jsonl.gz" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/load/"
+```
+
+## Best practices
+
+<Tip>
+- Match the mode to your data source: use `auto` or `none` for data from another NetBox or a validated CMDB; use `full` for user-supplied spreadsheets or unknown systems.
+- Always use `full` for cables, devices with rack positions, and interfaces with LAG membership.
+- Before committing a large dataset, validate a small sample first: `client.load('dcim.device', 'sample.jsonl.gz', validation_mode='full')`.
+- If you have custom validators in `PLUGINS_CONFIG`, those rules are not enforced by any TurboBulk mode. Pre-validate that data or use the REST API.
+- For objects with complex validation requirements and under 1,000 rows, the REST API provides the most thorough validation.
+</Tip>

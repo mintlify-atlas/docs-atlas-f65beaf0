@@ -1,0 +1,233 @@
+---
+title: "Bulk load"
+description: "Submit bulk insert and upsert jobs"
+---
+
+## Submit bulk load job
+
+`POST /api/plugins/turbobulk/load/`
+
+Submits a bulk insert or upsert job. The request body must be encoded as `multipart/form-data`.
+
+### Parameters
+
+<ParamField header="Authorization" type="string" required>
+  Bearer token. Example: `Bearer nbt_<key>.<plaintext>`
+</ParamField>
+
+<ParamField body="model" type="string" required>
+  Model identifier in `app_label.model_name` format (e.g., `dcim.device`).
+</ParamField>
+
+<ParamField body="file" type="file" required>
+  Data file to load. Supported formats: JSONL (`.jsonl`), gzip-compressed JSONL (`.jsonl.gz`), or Parquet (`.parquet`).
+</ParamField>
+
+<ParamField body="mode" type="string" default="insert">
+  Operation mode: `insert` or `upsert`.
+</ParamField>
+
+<ParamField body="format" type="string" default="auto">
+  File format hint: `auto`, `jsonl`, or `parquet`. When `auto`, the format is detected from the file extension or content.
+</ParamField>
+
+<ParamField body="conflict_fields" type="string[]">
+  Fields used for upsert conflict detection (simple column names). Ignored when `conflict_constraint` is set. Only relevant for `mode=upsert`.
+</ParamField>
+
+<ParamField body="conflict_constraint" type="string">
+  Named PostgreSQL constraint to use for expression-based unique conflicts (e.g., constraints that include `LOWER(name)` or partial indexes). Overrides `conflict_fields` when specified.
+</ParamField>
+
+<ParamField body="dry_run" type="boolean" default="false">
+  When `true`, validates data and reports errors without committing any changes to the database.
+</ParamField>
+
+<ParamField body="validation_mode" type="string" default="auto">
+  Pre-insert validation behavior: `none`, `auto`, or `full`. Use `none` for maximum throughput when data is pre-validated.
+</ParamField>
+
+<ParamField body="create_changelogs" type="boolean" default="true">
+  Generate `ObjectChange` audit records. Set to `false` for better performance on large imports where audit trail is not required.
+</ParamField>
+
+<ParamField body="dispatch_events" type="boolean">
+  Override the global event dispatch setting. `true` forces events to be dispatched, `false` suppresses them, omitting the field uses the global plugin configuration.
+</ParamField>
+
+<ParamField body="branch" type="string">
+  Target branch name. Requires the `netbox-branching` plugin. The branch must exist and be in `READY` state.
+</ParamField>
+
+<ParamField body="post_hooks" type="object">
+  JSON object controlling which post-operation hooks run. See [post hooks configuration](#post-hooks-configuration) below.
+</ParamField>
+
+### Response
+
+On success, returns `202 Accepted` with a job submission receipt.
+
+<ResponseField name="job_id" type="string">
+  UUID of the submitted job. Use this to poll for status.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Initial job status. Always `pending` for newly submitted jobs.
+</ResponseField>
+
+<ResponseField name="status_url" type="string">
+  URL to poll for job status (e.g., `/api/plugins/turbobulk/jobs/{job_id}/`).
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  Human-readable confirmation message.
+</ResponseField>
+
+<ResponseField name="dry_run" type="boolean">
+  Echoes the `dry_run` flag from the request.
+</ResponseField>
+
+### Dry-run response
+
+When `dry_run=true`, the job completes synchronously and the job status response includes a `data` object:
+
+<ResponseField name="data.valid" type="boolean">
+  Whether the data passed validation.
+</ResponseField>
+
+<ResponseField name="data.rows" type="number">
+  Number of rows in the file.
+</ResponseField>
+
+<ResponseField name="data.errors" type="string[]">
+  Validation errors found, if any.
+</ResponseField>
+
+<ResponseField name="data.warnings" type="string[]">
+  Non-fatal warnings, if any.
+</ResponseField>
+
+---
+
+## Post hooks configuration
+
+Post hooks run automatically after a successful load. Configure them per-request using the `post_hooks` form field as a JSON string.
+
+| Hook | Default | Description |
+|------|---------|-------------|
+| `fix_denormalized` | `true` | Fix denormalized site and location fields |
+| `rebuild_search_index` | `true` | Trigger a NetBox search reindex |
+| `rebuild_cable_paths` | `true` | Recalculate cable path traces after cable changes |
+| `fix_counters` | `true` | Update counter cache fields |
+
+```json post_hooks structure
+{
+  "fix_denormalized": true,
+  "rebuild_search_index": true,
+  "rebuild_cable_paths": true,
+  "fix_counters": true
+}
+```
+
+---
+
+## Examples
+
+### Basic insert
+
+```bash basic insert
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -F "model=dcim.device" \
+  -F "file=@devices.jsonl" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/load/"
+```
+
+```json response
+{
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "pending",
+  "status_url": "/api/plugins/turbobulk/jobs/550e8400-e29b-41d4-a716-446655440000/",
+  "message": "Bulk insert job submitted for dcim.device",
+  "dry_run": false
+}
+```
+
+### Upsert with conflict fields
+
+```bash upsert
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -F "model=dcim.device" \
+  -F "mode=upsert" \
+  -F "conflict_fields=name" \
+  -F "conflict_fields=site_id" \
+  -F "file=@devices.parquet" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/load/"
+```
+
+### Upsert with expression-based constraint
+
+Use `conflict_constraint` for models that have expression-based unique constraints (e.g., `LOWER(name)` or partial indexes).
+
+<Warning>
+  When `conflict_constraint` is specified, `conflict_fields` is ignored. The constraint name must exist on the target table.
+</Warning>
+
+```bash expression constraint
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -F "model=dcim.device" \
+  -F "mode=upsert" \
+  -F "conflict_constraint=dcim_device_unique_name_site" \
+  -F "file=@devices.parquet" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/load/"
+```
+
+### Dry run
+
+```bash dry run
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -F "model=dcim.device" \
+  -F "mode=insert" \
+  -F "dry_run=true" \
+  -F "file=@devices.parquet" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/load/"
+```
+
+```json dry run completed response
+{
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "completed",
+  "data": {
+    "model": "dcim.device",
+    "mode": "insert",
+    "dry_run": true,
+    "valid": true,
+    "rows": 1000,
+    "errors": [],
+    "warnings": []
+  }
+}
+```
+
+### Load to a branch
+
+```bash branch
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -F "model=dcim.device" \
+  -F "mode=insert" \
+  -F "branch=my-feature-branch" \
+  -F "file=@devices.parquet" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/load/"
+```
+
+### Load without changelogs
+
+Disabling changelogs can significantly reduce operation time for large imports (100K+ rows).
+
+```bash without changelogs
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -F "model=dcim.device" \
+  -F "mode=insert" \
+  -F "create_changelogs=false" \
+  -F "file=@devices.parquet" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/load/"
+```

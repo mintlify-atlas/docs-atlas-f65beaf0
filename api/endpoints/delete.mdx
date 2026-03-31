@@ -1,0 +1,150 @@
+---
+title: "Bulk delete"
+description: "Submit bulk delete jobs"
+---
+
+## Submit bulk delete job
+
+`POST /api/plugins/turbobulk/delete/`
+
+Submits a bulk delete job. The request body must be encoded as `multipart/form-data`.
+
+### Parameters
+
+<ParamField header="Authorization" type="string" required>
+  Bearer token. Example: `Bearer nbt_<key>.<plaintext>`
+</ParamField>
+
+<ParamField body="model" type="string" required>
+  Model identifier in `app_label.model_name` format (e.g., `dcim.device`).
+</ParamField>
+
+<ParamField body="file" type="file" required>
+  Data file containing the keys of rows to delete. Supported formats: JSONL (`.jsonl`), gzip-compressed JSONL (`.jsonl.gz`), or Parquet (`.parquet`).
+</ParamField>
+
+<ParamField body="format" type="string" default="auto">
+  File format hint: `auto`, `jsonl`, or `parquet`. When `auto`, the format is detected from the file extension or content.
+</ParamField>
+
+<ParamField body="key_fields" type="string[]">
+  Fields used to identify rows for deletion. Defaults to the model's primary key when omitted.
+</ParamField>
+
+<ParamField body="cascade_nullable_fks" type="boolean" default="true">
+  When `true`, nullifies nullable foreign key references pointing to the rows being deleted before performing the delete. This avoids constraint violations when other records reference the rows being removed. See [cascade behavior](#cascade-behavior) below.
+</ParamField>
+
+<ParamField body="dry_run" type="boolean" default="false">
+  When `true`, counts the rows that would be deleted and FK references that would be nullified without committing any changes.
+</ParamField>
+
+<ParamField body="create_changelogs" type="boolean" default="true">
+  Generate `ObjectChange` audit records for each deleted row.
+</ParamField>
+
+<ParamField body="dispatch_events" type="boolean">
+  Override the global event dispatch setting. `true` forces events to be dispatched, `false` suppresses them, omitting the field uses the global plugin configuration.
+</ParamField>
+
+<ParamField body="branch" type="string">
+  Target branch name. Requires the `netbox-branching` plugin. The branch must exist and be in `READY` state.
+</ParamField>
+
+### Response
+
+On success, returns `202 Accepted` with a job submission receipt.
+
+<ResponseField name="job_id" type="string">
+  UUID of the submitted job. Use this to poll for status.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Initial job status. Always `pending` for newly submitted jobs.
+</ResponseField>
+
+<ResponseField name="status_url" type="string">
+  URL to poll for job status (e.g., `/api/plugins/turbobulk/jobs/{job_id}/`).
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  Human-readable confirmation message.
+</ResponseField>
+
+<ResponseField name="dry_run" type="boolean">
+  Echoes the `dry_run` flag from the request.
+</ResponseField>
+
+### Dry-run response
+
+When `dry_run=true`, the job completes synchronously and the job status response includes a `data` object:
+
+<ResponseField name="data.valid" type="boolean">
+  Whether the file was parsed successfully.
+</ResponseField>
+
+<ResponseField name="data.rows" type="number">
+  Number of rows that would be deleted.
+</ResponseField>
+
+<ResponseField name="data.fks_would_nullify" type="number">
+  Number of nullable FK references in other tables that would be set to `NULL` before deletion.
+</ResponseField>
+
+---
+
+## Cascade behavior
+
+<Note>
+  `cascade_nullable_fks` is enabled by default. When other records have nullable foreign keys pointing at the rows being deleted, TurboBulk sets those references to `NULL` before deleting the target rows. This prevents constraint violations while preserving the referencing records.
+
+  Set `cascade_nullable_fks=false` only when you are certain no other records reference the rows you are deleting.
+</Note>
+
+---
+
+## Example
+
+### Basic delete
+
+```bash basic delete
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -F "model=dcim.device" \
+  -F "file=@delete_keys.parquet" \
+  -F "cascade_nullable_fks=true" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/delete/"
+```
+
+```json response
+{
+  "job_id": "550e8400-e29b-41d4-a716-446655440001",
+  "status": "pending",
+  "status_url": "/api/plugins/turbobulk/jobs/550e8400-e29b-41d4-a716-446655440001/",
+  "message": "Bulk delete job submitted for dcim.device",
+  "dry_run": false
+}
+```
+
+### Dry run
+
+```bash dry run
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -F "model=dcim.device" \
+  -F "dry_run=true" \
+  -F "file=@delete_keys.parquet" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/delete/"
+```
+
+```json dry run completed response
+{
+  "job_id": "550e8400-e29b-41d4-a716-446655440001",
+  "status": "completed",
+  "data": {
+    "model": "dcim.device",
+    "dry_run": true,
+    "valid": true,
+    "rows": 500,
+    "fks_would_nullify": 25
+  }
+}
+```

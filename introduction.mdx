@@ -1,0 +1,67 @@
+---
+title: "Introduction"
+description: "TurboBulk is a Python client library and NetBox plugin for high-performance bulk data operations — insert, upsert, delete, and export millions of objects at tens of thousands per second."
+---
+
+NetBox TurboBulk bypasses the per-object REST processing pipeline and writes directly to the database using bulk SQL operations. Where the REST API handles hundreds of objects per second, TurboBulk handles tens of thousands — making it the right tool for initial data loads, CMDB syncs, data migrations, and large-scale exports.
+
+<CardGroup cols={2}>
+  <Card title="Quick start" icon="bolt" href="/quickstart">
+    Get running in 5 minutes — install the client, set your credentials, and run your first bulk insert.
+  </Card>
+  <Card title="Installation" icon="download" href="/installation">
+    Install via pip with optional Parquet support for maximum throughput.
+  </Card>
+  <Card title="Data formats" icon="file-code" href="/guides/data-formats">
+    JSONL (default, any language) and Parquet (fastest for large datasets).
+  </Card>
+  <Card title="Python client reference" icon="python" href="/api/client">
+    Complete reference for all `TurboBulkClient` methods, parameters, and return types.
+  </Card>
+</CardGroup>
+
+## Key features
+
+- **Massive throughput**: tens of thousands of objects per second versus hundreds with the REST API
+- **Multiple formats**: JSONL (default, easy to produce in any language) or Parquet (fastest for 100K+ rows)
+- **Three validation modes**: choose between speed (`none`), balanced (`auto`), or thoroughness (`full`)
+- **Export caching**: repeated exports return a cached file immediately if the underlying data has not changed
+- **Branching support**: stage bulk changes in an isolated branch and merge when ready (requires `netbox-branching`)
+- **Changelog and audit trail**: optional `ObjectChange` records for every bulk operation
+- **Async event dispatch**: webhooks and event rules are triggered asynchronously after each operation completes
+
+## When to use TurboBulk vs the REST API
+
+| Use case | TurboBulk | REST API |
+|---|---|---|
+| Initial data population (>1,000 objects) | Yes | No |
+| Regular CMDB synchronization | Yes | No |
+| Data migration between instances | Yes | No |
+| Bulk exports for analytics or reporting | Yes | No |
+| Interactive single-object changes | No | Yes |
+| Operations requiring custom per-object validation | No | Yes |
+| Fewer than 1,000 objects | No | Yes |
+
+## What TurboBulk bypasses vs what still works
+
+TurboBulk writes directly to the database, which means some per-object processing is skipped by default. Understanding these trade-offs helps you choose the right settings for each operation.
+
+| Behavior | Default | Configurable |
+|---|---|---|
+| Django `full_clean()` model validation | Skipped (use `validation_mode="full"` to enable) | Yes — `validation_mode` parameter |
+| Database constraints (unique, FK integrity, NOT NULL) | Always enforced | No |
+| IP/prefix overlap validation | Enabled in `auto` mode | Yes — `validation_mode` parameter |
+| `ObjectChange` changelog records | Created | Yes — `create_changelogs=False` |
+| Webhook and event rule dispatch | Dispatched asynchronously | Yes — `dispatch_events` parameter |
+| NetBox Branching isolation | Not used (writes to main) | Yes — `branch` parameter |
+
+## Requirements
+
+- **NetBox Cloud or NetBox Enterprise** with the TurboBulk plugin enabled
+- **Python 3.10+**
+- **API token** with add/change/delete permissions on target models
+- Write operations (`load`, `delete`) require `enable_writes: True` in the server plugin configuration — this is disabled by default; contact your administrator
+
+<Note>
+TurboBulk is not available on self-hosted NetBox Community Edition. Contact [NetBox Labs](https://netboxlabs.com) to enable TurboBulk on your NetBox Cloud or Enterprise instance.
+</Note>

@@ -1,0 +1,63 @@
+---
+title: "Examples overview"
+description: "Runnable Python scripts that demonstrate TurboBulk's bulk insert, upsert, export, and delete capabilities from simple hello-world through full GPU datacenter cabling."
+---
+
+These examples walk you through TurboBulk's core operations, progressing from a minimal site insert to an iterative cabling design workflow that scales to hundreds of thousands of cables. Each script is self-contained and connects to a live NetBox instance.
+
+## All examples
+
+| Example | Description | Key concepts |
+|---------|-------------|--------------|
+| `01_hello_turbobulk.py` | Bulk insert 10 sites — the simplest possible operation | API connection, job polling |
+| `02_device_inventory.py` | Bulk insert 1,000 devices with full attribute coverage | FK resolution, tags, custom fields |
+| `03_export_transform.py` | Export sites, transform records, and upsert back | Export → transform → upsert ETL pattern |
+| `04_interface_bulk.py` | Create interfaces for existing devices | Dependency order, Parquet format |
+| `05_cable_connections.py` | Create cables between interfaces | CableTermination, ContentType IDs |
+| `06_gpu_datacenter_cabling.py` | Full iterative cabling design for AI/ML datacenters | ~35K–200K cables, iterative push/delete/redesign |
+| `07_post_hooks.py` | Configure post-operation hooks for data consistency | Hook enable/disable, performance tradeoffs |
+| `09_cached_exports.py` | Export caching and cache-aware sync workflows | Cache HIT/MISS, `force_refresh`, `client_cache_key` |
+| `10_validation_best_practices.py` | Validation patterns for safe bulk operations | `dry_run`, `validation_mode`, error handling |
+| `11_event_streams.py` | Event dispatch integration for webhooks and event rules | `dispatch_events`, initial load workflows |
+| `12_format_comparison.py` | JSONL vs Parquet side-by-side comparison | File size, throughput, when to use each format |
+| `verify.py` | Pre-flight connectivity and dry-run check | Schema introspection, API validation |
+
+## Detailed walkthroughs
+
+<CardGroup cols={2}>
+  <Card title="Basic operations" icon="play" href="/examples/basic-operations">
+    Bulk insert sites and devices, resolve foreign keys, create interfaces, validate before loading, and delete by ID.
+  </Card>
+  <Card title="ETL workflow" icon="arrows-rotate" href="/examples/etl-workflow">
+    Export existing data, transform records in Python, and upsert changes back — the full extract-transform-load pattern.
+  </Card>
+  <Card title="Large-scale cabling" icon="cable-car" href="/examples/large-scale-cabling">
+    Create tens of thousands of cables with correct termination ordering, content type IDs, and performance settings.
+  </Card>
+</CardGroup>
+
+## Prerequisites
+
+Before running any example, confirm the following:
+
+- **Python 3.10 or later** is installed.
+- **`turbobulk-client`** is installed in your environment:
+
+  ```bash
+  pip install turbobulk-client
+  ```
+
+- The **`NETBOX_URL`** and **`NETBOX_TOKEN`** environment variables are set:
+
+  ```bash
+  export NETBOX_URL="https://your-instance.cloud.netboxapp.com"
+  export NETBOX_TOKEN="nbt_your-api-token"
+  ```
+
+  Alternatively, pass `--url` and `--token` flags directly to any script.
+
+- Your API token has the **permissions required** by each example (e.g., `dcim.add_site`, `dcim.add_device`). Permissions are listed at the top of each script.
+
+<Note>
+All examples connect to a live NetBox instance and write real data. Run them against a development or sandbox instance first, or use `dry_run=True` / `client.validate()` to preview changes before committing.
+</Note>

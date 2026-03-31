@@ -1,0 +1,108 @@
+---
+title: "Post-operation hooks"
+description: "TurboBulk runs post-operation hooks after each bulk operation to keep denormalized fields, search indexes, cable paths, and counter caches consistent."
+---
+
+After a bulk operation completes, TurboBulk runs a set of post-operation hooks to keep the NetBox database consistent. Each hook is enabled by default and can be disabled per-request when it isn't needed.
+
+## Available hooks
+
+| Hook | Default | Purpose | Performance impact |
+|---|---|---|---|
+| `fix_denormalized` | enabled | Syncs denormalized site/location fields on device components after device moves | Low |
+| `rebuild_search_index` | enabled | Updates NetBox's global search index for all affected objects | Medium |
+| `rebuild_cable_paths` | enabled | Recalculates cable path traces after cable insertions or changes | High |
+| `fix_counters` | enabled | Updates counter cache fields such as `_interface_count` | Low |
+
+## Configuring hooks in Python
+
+Pass a `post_hooks` dict to `client.load()` to enable or disable individual hooks:
+
+```python
+from turbobulk_client import TurboBulkClient
+
+client = TurboBulkClient()
+result = client.load(
+    'dcim.device',
+    'devices.jsonl.gz',
+    post_hooks={
+        'fix_denormalized': True,
+        'rebuild_search_index': True,
+        'fix_counters': True,
+        'rebuild_cable_paths': False,  # not needed for non-cable operations
+    }
+)
+```
+
+Any hook omitted from the dict uses its default (enabled). You only need to include hooks you want to change.
+
+## When to disable each hook
+
+| Hook | Disable when |
+|---|---|
+| `fix_denormalized` | **Never** — disabling causes data inconsistency (see warning below) |
+| `rebuild_search_index` | Large imports (100K+ rows) — rebuild manually after all imports complete |
+| `rebuild_cable_paths` | Loading devices, sites, interfaces, or any model that doesn't affect cable paths |
+| `fix_counters` | Multi-stage imports where counts will be temporarily wrong until all stages complete |
+
+<Warning>
+Never disable `fix_denormalized`. NetBox stores denormalized copies of site and location data on device components for query performance. If these are not synced after a device move or bulk load, the database is left in an inconsistent state that can cause incorrect data to appear throughout the UI and API.
+</Warning>
+
+## Async event dispatch
+
+Events (webhooks, event rules) are dispatched asynchronously after bulk operations complete. This means your operation returns immediately while events are queued and processed in the background.
+
+The `dispatch_events` parameter controls this behaviour:
+
+| Value | Behaviour |
+|---|---|
+| `None` (default) | Use the global NetBox event dispatch configuration |
+| `True` | Always dispatch events for this operation |
+| `False` | Skip event dispatch for this operation |
+
+```python
+# Default — events dispatched according to global config
+result = client.load('dcim.device', 'devices.jsonl.gz')
+
+# Disable events for an initial data migration
+result = client.load('dcim.device', 'devices.jsonl.gz', dispatch_events=False)
+```
+
+**When to disable event dispatch:**
+- Initial data migrations where downstream systems don't need notifications
+- Large imports where event volume would overwhelm consumers
+- Test data loads
+
+## Changelog and audit trail
+
+TurboBulk generates `ObjectChange` records by default, providing a full audit trail in NetBox's changelog system.
+
+| Operation | Action recorded | `prechange_data` | `postchange_data` |
+|---|---|---|---|
+| Insert | `create` | null | Full row data |
+| Upsert | `update` | Original row data | Updated row data |
+| Delete | `delete` | Full row data | null |
+
+### Configuring changelog generation
+
+```python
+# Default — changelogs enabled
+result = client.load('dcim.device', 'devices.jsonl.gz')
+
+# Disable for performance-critical or non-production operations
+result = client.load('dcim.device', 'devices.jsonl.gz', create_changelogs=False)
+```
+
+**When to disable changelogs:**
+- Initial data migrations where an audit trail is not required
+- Large imports (100K+ rows) where changelog table growth is a concern
+- Ephemeral or test data
+- Performance-critical operations
+
+**When to keep changelogs enabled:**
+- Production data changes that require auditing
+- Compliance requirements for change tracking
+- Troubleshooting — before/after data helps diagnose issues
+
+**Performance impact:** Changelog generation adds overhead that scales with row count. At 100K+ rows, enabling changelogs can significantly increase operation time. When `create_changelogs=true`, the job result includes a `changelogs_created` count in its `data` field.

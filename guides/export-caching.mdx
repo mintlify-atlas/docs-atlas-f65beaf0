@@ -1,0 +1,108 @@
+---
+title: "Export caching"
+description: "TurboBulk caches export results and returns cached files instantly when the underlying data hasn't changed, avoiding redundant export jobs."
+---
+
+TurboBulk caches the output of export jobs. When you request an export for a model and nothing has changed since the last export, the server returns the cached file immediately without creating a new job. This makes repeated exports—such as those in sync workflows—much faster.
+
+## How caching works
+
+The export endpoint has three possible responses:
+
+| Response | Meaning |
+|---|---|
+| HTTP 200 with `cached: true` | Cache hit — data is unchanged, cached file returned immediately |
+| HTTP 202 with `job_id` | Cache miss — a new export job has been created |
+| HTTP 304 Not Modified | Client's cached copy is still current (sent when `client_cache_key` matches) |
+
+## Python client caching behavior
+
+The first export for a model creates a job and waits for it:
+
+```python
+from turbobulk_client import TurboBulkClient
+
+client = TurboBulkClient()
+
+# First export — cache miss, creates a new job
+result = client.export('dcim.device')
+print(result['cached'])   # False
+print(result['path'])     # Path to downloaded file
+```
+
+A subsequent export with the same parameters returns the cached file instantly:
+
+```python
+# Second export — cache hit, no job created
+result = client.export('dcim.device')
+print(result['cached'])   # True
+print(result['path'])     # Path to downloaded cached file
+```
+
+## Bypassing the cache
+
+Use `force_refresh=True` to skip the cache and always generate a fresh export:
+
+```python
+result = client.export('dcim.device', force_refresh=True)
+```
+
+## Checking cache status without downloading
+
+Use `check_cache_only=True` to check whether a valid cache exists without triggering a download or creating a new export job on a miss:
+
+```python
+status = client.export('dcim.device', check_cache_only=True)
+
+if status.get('cached'):
+    print("Cache is valid — data unchanged")
+else:
+    print("Cache is stale or missing")
+```
+
+The `check_export_cache()` method is a convenience wrapper for the same behaviour:
+
+```python
+status = client.check_export_cache('dcim.device')
+```
+
+## 304 Not Modified workflow
+
+If you've previously downloaded a cached file and stored its `cache_key`, you can pass it back as `client_cache_key`. When the server-side cache key matches, you receive HTTP 304 instead of a file download, saving bandwidth:
+
+```python
+# Store the cache_key from a previous export
+previous_key = result.get('cache_key')
+
+# On the next run, pass it back
+result = client.export('dcim.device', client_cache_key=previous_key)
+
+if result.get('status_code') == 304:
+    print("Local file is still current — no download needed")
+else:
+    print(f"New data available: {result['path']}")
+```
+
+## Cache-aware ETL workflow
+
+This pattern avoids downloading and processing data that hasn't changed:
+
+```python
+from turbobulk_client import TurboBulkClient
+
+client = TurboBulkClient()
+
+# Check whether an export is needed before downloading
+status = client.check_export_cache('dcim.device')
+
+if status.get('cached'):
+    print("Data unchanged, skipping ETL run")
+else:
+    # Data changed — export and process
+    result = client.export('dcim.device')
+    process_export(result['path'])
+```
+
+<Note>
+If your workflow always requires the most recent data — for example, a live CMDB sync — use `force_refresh=True` to bypass the cache entirely. This guarantees you receive a fresh export even if the data appears unchanged.
+</Note>

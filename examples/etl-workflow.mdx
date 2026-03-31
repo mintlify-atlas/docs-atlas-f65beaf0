@@ -1,0 +1,234 @@
+---
+title: "ETL workflow — export, transform, load"
+description: "Use TurboBulk's export and upsert operations together to build reliable extract-transform-load pipelines that update existing NetBox data."
+---
+
+TurboBulk's `client.export` and `client.load` methods pair naturally into an ETL pipeline: export current data as JSONL or Parquet, transform the records in Python, then upsert the results back. Because upsert matches on a conflict field (typically `id`), the operation is idempotent — running it twice produces the same outcome.
+
+`03_export_transform.py` demonstrates this pattern end-to-end using sites as the target model.
+
+## The workflow
+
+<Steps>
+  <Step title="Export current data from NetBox">
+    `client.export` submits an export job, waits for it to complete, downloads the output file, and returns the local path. Use `filters` to narrow the export to a subset of records and `fields` to select only the columns you need.
+
+    ```python
+    from turbobulk_client import TurboBulkClient
+    from pathlib import Path
+
+    client = TurboBulkClient()
+
+    # Optionally filter to a name prefix
+    filters = {}
+    if args.filter_prefix:
+        filters['name__startswith'] = args.filter_prefix
+
+    result = client.export(
+        model='dcim.site',
+        filters=filters if filters else None,
+        fields=['id', 'name', 'slug', 'status', 'description', 'custom_field_data'],
+        output_path=Path('/tmp/sites_export.jsonl.gz'),
+        verbose=True,
+    )
+
+    export_path = result.get('path')
+    ```
+
+    The `filters` dict accepts any NetBox REST API filter parameter — the same ones you would pass as query strings to `/api/dcim/sites/`.
+  </Step>
+  <Step title="Read and parse the JSONL.gz file">
+    Detect gzip by magic bytes rather than extension — TurboBulk export files are always gzip-compressed regardless of the filename suffix.
+
+    ```python
+    import gzip
+    import json
+
+    def read_jsonl(path):
+        """Read JSONL file — auto-detects gzip by magic bytes."""
+        with open(path, 'rb') as f:
+            magic = f.read(2)
+
+        if magic == b'\x1f\x8b':  # gzip magic bytes
+            with gzip.open(path, 'rt', encoding='utf-8') as f:
+                return [json.loads(line) for line in f if line.strip()]
+        else:
+            with open(path, 'r', encoding='utf-8') as f:
+                return [json.loads(line) for line in f if line.strip()]
+
+    data = read_jsonl(export_path)
+    print(f"Exported {len(data)} sites")
+    ```
+  </Step>
+  <Step title="Transform the records">
+    Modify records in place. Remove internal fields (those starting with `_`) that should not be reimported, then apply your business logic.
+
+    ```python
+    for row in data:
+        # Remove internal/computed fields
+        internal_fields = [k for k in row.keys() if k.startswith('_')]
+        for field in internal_fields:
+            del row[field]
+
+        # Update custom field data
+        cf = row.get('custom_field_data') or {}
+        if isinstance(cf, str):
+            try:
+                cf = json.loads(cf)
+            except json.JSONDecodeError:
+                cf = {}
+        cf['etl_processed'] = True
+        cf['etl_source'] = 'turbobulk-example'
+        row['custom_field_data'] = cf
+
+        # Update description
+        desc = row.get('description') or ''
+        row['description'] = f"{desc} [ETL processed]" if desc else "[ETL processed]"
+
+    print(f"Transformed {len(data)} records")
+    ```
+
+    Other common transformations: change `status`, add or replace `_tags`, rename fields, or merge data from an external source.
+  </Step>
+  <Step title="Write transformed data to a new JSONL.gz file">
+    ```python
+    def write_jsonl(data, path):
+        with gzip.open(path, 'wt', encoding='utf-8') as f:
+            for row in data:
+                f.write(json.dumps(row) + '\n')
+
+    reimport_path = Path('/tmp/sites_reimport.jsonl.gz')
+    write_jsonl(data, reimport_path)
+    ```
+  </Step>
+  <Step title="Upsert the transformed data back to NetBox">
+    Use `mode='upsert'` with `conflict_fields=['id']` to update the existing records matched by primary key. Any record whose `id` already exists is updated; any new `id` is inserted.
+
+    ```python
+    result = client.load(
+        model='dcim.site',
+        data_path=reimport_path,
+        mode='upsert',
+        conflict_fields=['id'],  # Match on primary key
+        verbose=True,
+    )
+
+    print(f"Status:       {result.get('status')}")
+    print(f"Rows updated: {result.get('data', {}).get('rows_affected', 'N/A')}")
+    print(f"Duration:     {result.get('duration_seconds', 'N/A')}s")
+    ```
+  </Step>
+</Steps>
+
+## Key concepts
+
+### Filtered exports
+
+The `filters` parameter maps directly to NetBox's REST API query parameters. Any filter that works as a URL query string also works here:
+
+```python
+# Sites in a specific region
+result = client.export(
+    model='dcim.site',
+    filters={
+        'region': 'us-east',
+        'status': 'active',
+    },
+    fields=['id', 'name', 'status'],
+    output_path=Path('/tmp/us_east_sites.jsonl.gz'),
+)
+
+# Devices on a specific rack
+result = client.export(
+    model='dcim.device',
+    filters={'rack_id': 42},
+    fields=['id', 'name', 'status', 'custom_field_data'],
+    output_path=Path('/tmp/rack_42_devices.jsonl.gz'),
+)
+
+# Specific records by ID list
+result = client.export(
+    model='dcim.site',
+    filters={'id__in': [1, 2, 3, 4, 5]},
+    fields=['id', 'name', 'description'],
+    output_path=Path('/tmp/specific_sites.jsonl.gz'),
+)
+```
+
+### Field selection
+
+The `fields` parameter limits which columns appear in the export file. Selecting only the fields you intend to modify keeps the file compact and avoids accidentally overwriting fields you didn't touch during the upsert.
+
+### Upsert for idempotency
+
+With `mode='upsert'` and `conflict_fields=['id']`, the same transformed file can be loaded multiple times safely. If the operation is interrupted partway through, re-running it produces the correct final state.
+
+You can also upsert on natural keys instead of the primary key:
+
+```python
+result = client.load(
+    model='dcim.site',
+    data_path=reimport_path,
+    mode='upsert',
+    conflict_fields=['slug'],  # Match on slug instead of id
+    verbose=True,
+)
+```
+
+## Caching consideration
+
+For sync pipelines that run on a schedule, check the export cache before re-exporting unchanged data. If the underlying data has not changed since the last export, TurboBulk returns a cached file immediately rather than running a new job:
+
+```python
+# Check cache status without creating a job
+cache_status = client.check_export_cache(
+    model='dcim.site',
+    filters={'status': 'active'},
+    fields=['id', 'name', 'status'],
+)
+
+if cache_status.get('cached'):
+    print("Data unchanged since last export — using cache")
+    # Download the cached file
+    result = client.export(
+        model='dcim.site',
+        filters={'status': 'active'},
+        fields=['id', 'name', 'status'],
+        output_path=Path('/tmp/sites_cached.jsonl.gz'),
+    )
+else:
+    print("Data changed — running fresh export")
+    result = client.export(
+        model='dcim.site',
+        filters={'status': 'active'},
+        fields=['id', 'name', 'status'],
+        force_refresh=True,
+        output_path=Path('/tmp/sites_fresh.jsonl.gz'),
+    )
+```
+
+See `09_cached_exports.py` for a full demonstration of cache HIT/MISS behavior, `force_refresh`, and `client_cache_key` for 304 Not Modified responses.
+
+## Verifying changes
+
+The example finishes with an optional verification step that re-exports the first modified record and prints its fields:
+
+```python
+verify_result = client.export(
+    model='dcim.site',
+    filters={'id__in': [data[0]['id']]},
+    fields=['name', 'description', 'custom_field_data'],
+    output_path=Path('/tmp/sites_verify.jsonl.gz'),
+    verbose=False,
+)
+verify_data = read_jsonl(verify_result.get('path'))
+if verify_data:
+    row = verify_data[0]
+    print(f"Name:          {row['name']}")
+    print(f"Description:   {row['description']}")
+    print(f"Custom fields: {row.get('custom_field_data')}")
+```
+
+<Tip>
+For large-scale migrations between NetBox instances, the same export-transform-load pattern works cross-instance: export from the source, remap FK IDs using the target instance's reference data, then upsert into the target.
+</Tip>

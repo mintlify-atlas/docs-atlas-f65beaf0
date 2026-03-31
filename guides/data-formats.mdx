@@ -1,0 +1,129 @@
+---
+title: "Data formats"
+description: "TurboBulk supports JSONL and Parquet file formats for bulk operations, with automatic format detection from file extension or content."
+---
+
+TurboBulk supports two file formats for bulk load and export operations: JSONL (the default) and Parquet. Both are accepted by all bulk endpoints and auto-detected from the file extension or content.
+
+## JSONL
+
+JSON Lines (JSONL, also called NDJSON) is the recommended default format. Each line in the file is a self-contained JSON object representing one row.
+
+**Key properties:**
+- One JSON object per line
+- Supports gzip compression (`.jsonl.gz`) — auto-detected
+- Works with any language or tool that can produce JSON
+- Human-readable and easy to inspect or debug
+
+**Example JSONL file:**
+
+```json
+{"name": "site-1", "slug": "site-1", "status": "active"}
+{"name": "site-2", "slug": "site-2", "status": "active"}
+{"name": "site-3", "slug": "site-3", "status": "planned"}
+```
+
+### Python example (gzipped JSONL)
+
+```python
+import gzip
+import json
+
+sites = [
+    {'name': 'site-1', 'slug': 'site-1', 'status': 'active'},
+    {'name': 'site-2', 'slug': 'site-2', 'status': 'active'},
+]
+
+with gzip.open('sites.jsonl.gz', 'wt', encoding='utf-8') as f:
+    for site in sites:
+        f.write(json.dumps(site) + '\n')
+```
+
+### JavaScript/Node.js example
+
+```javascript
+const zlib = require('zlib');
+const fs = require('fs');
+
+const gzip = zlib.createGzip();
+const output = fs.createWriteStream('sites.jsonl.gz');
+gzip.pipe(output);
+
+for (const site of sites) {
+    gzip.write(JSON.stringify(site) + '\n');
+}
+gzip.end();
+```
+
+### When to use JSONL
+
+- You want the simplest integration path
+- Your data source is in any programming language
+- You're loading moderate datasets (under 100K rows)
+- You want human-readable files for debugging
+
+## Parquet
+
+Apache Parquet is a columnar format suited to large datasets and high-throughput pipelines. It requires PyArrow or a compatible library to produce.
+
+**Key properties:**
+- Columnar layout with built-in compression
+- Strong schema enforcement
+- 25–50% faster throughput than JSONL at scale
+- Recommended for 100K+ rows or repeated bulk operations
+
+### Python example (PyArrow)
+
+```python
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+data = {
+    'name': ['site-1', 'site-2', 'site-3'],
+    'slug': ['site-1', 'site-2', 'site-3'],
+    'status': ['active', 'active', 'planned'],
+}
+
+table = pa.table(data)
+pq.write_table(table, 'sites.parquet')
+```
+
+### When to use Parquet
+
+- You're loading very large datasets (100K+ rows) frequently
+- Maximum throughput is critical
+- You already have PyArrow available
+- You're running repeated bulk operations where the file is reused
+
+## Format auto-detection
+
+TurboBulk detects the format automatically so you don't need to pass a `format` parameter explicitly. Detection uses the following order:
+
+1. **File extension** — `.jsonl`, `.jsonl.gz`, `.ndjson`, `.parquet`
+2. **Content inspection** — if the extension is absent or ambiguous
+
+## Field type mapping
+
+| Django field | JSONL type | Parquet/Arrow type |
+|---|---|---|
+| `BigAutoField`, `BigIntegerField` | number | int64 |
+| `IntegerField` | number | int32 |
+| `CharField`, `TextField` | string | string |
+| `BooleanField` | boolean | bool |
+| `DateField` | string (ISO 8601) | date32 |
+| `DateTimeField` | string (ISO 8601) | timestamp |
+| `FloatField` | number | float64 |
+| `DecimalField` | string or number | decimal128 |
+| `ForeignKey` | number | int64 (PK of related object) |
+| `JSONField` | object | string (serialized JSON) |
+
+## Special columns
+
+| Column | Type | Description |
+|---|---|---|
+| `custom_field_data` | string | JSON object containing all custom field values for the object |
+| `_tags` | list\<string\> | List of tag slugs, applied as post-processing after the bulk operation |
+
+<Tip>
+For most use cases, JSONL with gzip compression is the right choice. It's easy to produce in any language, compresses well, and has no extra dependencies. Switch to Parquet only when you're running repeated operations on 100K+ rows and raw throughput matters more than simplicity.
+</Tip>

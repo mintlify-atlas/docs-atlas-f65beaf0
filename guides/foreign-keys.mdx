@@ -1,0 +1,131 @@
+---
+title: "Working with foreign keys"
+description: "TurboBulk operates at the database level and requires foreign key columns to use the _id suffix with integer primary key values."
+---
+
+TurboBulk writes data directly to PostgreSQL, bypassing the REST API serialization layer. This means foreign key fields must be provided as integer primary key values using the `_id` column suffix — not as nested objects or name lookups.
+
+<Warning>
+**Use the database column name, not the API field name.**
+
+```python
+# Correct — integer PK with _id suffix
+{"name": "device-1", "site_id": 123, "device_type_id": 456, "role_id": 789}
+
+# Wrong — nested object (REST API style)
+{"name": "device-1", "site": {"name": "NYC-DC1"}}
+
+# Wrong — bare name without PK
+{"name": "device-1", "site": "NYC-DC1"}
+```
+</Warning>
+
+## Why integer PKs are required
+
+The REST API accepts nested objects and resolves them by name before writing to the database. TurboBulk skips that resolution step entirely and writes rows directly into the database table. The FK columns in the database (`site_id`, `device_type_id`, etc.) store integer primary keys, so that's what TurboBulk expects.
+
+You can verify the correct column name for any FK field by calling the model schema endpoint. FK fields have `"foreign_key": "<app>.<model>"` in their schema and their `name` attribute already includes the `_id` suffix.
+
+## Recommended workflow
+
+The standard approach is to export reference data from NetBox, build name-to-PK lookup tables, then use those to transform your source data.
+
+### Step 1 — Export reference data
+
+```python
+from turbobulk_client import TurboBulkClient
+
+client = TurboBulkClient()
+
+# Export the models you need PKs for
+sites_result = client.export('dcim.site')
+```
+
+### Step 2 — Build PK mapping tables
+
+```python
+import json
+import gzip
+
+with gzip.open(sites_result['path'], 'rt') as f:
+    site_name_to_pk = {}
+    for line in f:
+        row = json.loads(line)
+        site_name_to_pk[row['name']] = row['id']
+```
+
+### Step 3 — Transform source data to use PKs
+
+```python
+# source_data comes from your external system
+source_data['site_id'] = site_name_to_pk[source_data['site_name']]
+del source_data['site_name']  # remove the original name field
+```
+
+### Step 4 — Submit the bulk load
+
+```python
+import gzip
+import json
+
+rows = [...]  # your transformed data
+
+with gzip.open('devices.jsonl.gz', 'wt', encoding='utf-8') as f:
+    for row in rows:
+        f.write(json.dumps(row) + '\n')
+
+result = client.load('dcim.device', 'devices.jsonl.gz')
+print(f"Loaded {result['data']['rows_inserted']} rows")
+```
+
+## GenericForeignKey fields
+
+Some NetBox models use Django's `GenericForeignKey` to reference any object type. These fields consist of two columns: a `content_type_id` (referencing `django_content_type`) and an object `id`. The `get_content_type_id()` helper resolves a model name to its content type ID without a separate REST call.
+
+### Example: CableTermination
+
+`CableTermination` uses a GenericFK to point to the termination object (Interface, CircuitTermination, etc.). You need to supply `termination_type_id` and `termination_id`:
+
+```python
+from turbobulk_client import TurboBulkClient
+import gzip
+import json
+
+client = TurboBulkClient()
+
+# Resolve the content type ID for dcim.interface
+interface_ct_id = client.get_content_type_id('dcim', 'interface')
+
+# Build termination rows
+terminations = [
+    {
+        'cable_id': 1001,
+        'cable_end': 'A',
+        'termination_type_id': interface_ct_id,
+        'termination_id': 5001,   # PK of the Interface object
+    },
+    {
+        'cable_id': 1001,
+        'cable_end': 'B',
+        'termination_type_id': interface_ct_id,
+        'termination_id': 5002,
+    },
+]
+
+with gzip.open('terminations.jsonl.gz', 'wt', encoding='utf-8') as f:
+    for row in terminations:
+        f.write(json.dumps(row) + '\n')
+
+result = client.load('dcim.cabletermination', 'terminations.jsonl.gz')
+```
+
+`get_content_type_id(app_label, model)` queries `/api/core/object-types/` and returns the integer ID of the matching `ContentType` record. Cache the result if you're calling it repeatedly in a loop.
+
+## Common FK errors and fixes
+
+| Error | Cause | Fix |
+|---|---|---|
+| `foreign key violation: site_id=999 references dcim_site` | The referenced site doesn't exist | Load parent objects before children; verify your PK mapping is current |
+| `column "site" does not exist` | Used field name without `_id` suffix | Rename to `site_id` |
+| `null value in column "site_id"` | FK lookup returned `None` | A name in your source data wasn't found in the mapping table; check for typos or missing records |
+| `foreign key violation: termination_type_id` | Content type ID is wrong | Use `get_content_type_id()` to resolve the correct ID |

@@ -1,0 +1,230 @@
+---
+title: "Models endpoints"
+description: "List available models and get schema information"
+---
+
+## List available models
+
+<ParamField header="Authorization" type="string" required>
+  Bearer token. Example: `Bearer nbt_<key>.<plaintext>`
+</ParamField>
+
+`GET /api/plugins/turbobulk/models/`
+
+Returns a list of all available models with summary information.
+
+### Response
+
+<ResponseField name="app_label" type="string">
+  Django app label (e.g., `dcim`).
+</ResponseField>
+
+<ResponseField name="model_name" type="string">
+  Model name (e.g., `device`).
+</ResponseField>
+
+<ResponseField name="full_name" type="string">
+  Dot-notation identifier (e.g., `dcim.device`).
+</ResponseField>
+
+<ResponseField name="db_table" type="string">
+  Database table name (e.g., `dcim_device`).
+</ResponseField>
+
+<ResponseField name="verbose_name" type="string">
+  Human-readable model name.
+</ResponseField>
+
+<ResponseField name="supports_custom_fields" type="boolean">
+  Whether the model has a `custom_field_data` column.
+</ResponseField>
+
+<ResponseField name="supports_tags" type="boolean">
+  Whether the model supports tag assignment.
+</ResponseField>
+
+### Example
+
+```bash curl
+curl -H "Authorization: Bearer $TOKEN" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/models/"
+```
+
+```json response
+[
+  {
+    "app_label": "dcim",
+    "model_name": "device",
+    "full_name": "dcim.device",
+    "db_table": "dcim_device",
+    "verbose_name": "device",
+    "supports_custom_fields": true,
+    "supports_tags": true
+  }
+]
+```
+
+---
+
+## Get model schema
+
+`GET /api/plugins/turbobulk/models/{app_label}.{model_name}/`
+
+Returns detailed schema information for a specific model, including all fields and their types.
+
+### Path parameters
+
+<ParamField path="app_label" type="string" required>
+  Django app label (e.g., `dcim`).
+</ParamField>
+
+<ParamField path="model_name" type="string" required>
+  Model name (e.g., `device`).
+</ParamField>
+
+### Response
+
+<ResponseField name="app_label" type="string">
+  Django app label.
+</ResponseField>
+
+<ResponseField name="model_name" type="string">
+  Model name.
+</ResponseField>
+
+<ResponseField name="db_table" type="string">
+  Database table name.
+</ResponseField>
+
+<ResponseField name="verbose_name" type="string">
+  Human-readable model name.
+</ResponseField>
+
+<ResponseField name="fields" type="object[]">
+  Array of field descriptor objects.
+
+  <Expandable title="field properties">
+    <ResponseField name="name" type="string">
+      Field name as used in the database column.
+    </ResponseField>
+
+    <ResponseField name="type" type="string">
+      Django field class name (e.g., `CharField`, `ForeignKey`).
+    </ResponseField>
+
+    <ResponseField name="db_type" type="string">
+      PostgreSQL column type (e.g., `varchar(64)`, `bigint`).
+    </ResponseField>
+
+    <ResponseField name="arrow_type" type="string">
+      Apache Arrow type for Parquet files (e.g., `string`, `int64`).
+    </ResponseField>
+
+    <ResponseField name="nullable" type="boolean">
+      Whether the column allows `NULL`.
+    </ResponseField>
+
+    <ResponseField name="primary_key" type="boolean">
+      Whether this is the primary key column.
+    </ResponseField>
+
+    <ResponseField name="unique" type="boolean">
+      Whether the column has a unique constraint.
+    </ResponseField>
+
+    <ResponseField name="foreign_key" type="string | null">
+      Dot-notation reference for FK fields (e.g., `dcim.site`), or `null`.
+    </ResponseField>
+
+    <ResponseField name="choices" type="string[] | null">
+      Allowed values for choice fields, or `null`.
+    </ResponseField>
+
+    <ResponseField name="max_length" type="number | null">
+      Maximum character length for string fields, or `null`.
+    </ResponseField>
+
+    <ResponseField name="default" type="any">
+      Default value, or `null` if none.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="primary_key_field" type="string">
+  Name of the primary key field.
+</ResponseField>
+
+<ResponseField name="unique_constraints" type="string[][]">
+  List of unique-together field groups.
+</ResponseField>
+
+<ResponseField name="supports_custom_fields" type="boolean">
+  Whether the model has a `custom_field_data` column.
+</ResponseField>
+
+<ResponseField name="supports_tags" type="boolean">
+  Whether the model supports tag assignment.
+</ResponseField>
+
+### Example
+
+```bash curl
+curl -H "Authorization: Bearer $TOKEN" \
+  "https://your-instance.cloud.netboxapp.com/api/plugins/turbobulk/models/dcim.device/"
+```
+
+```json response
+{
+  "app_label": "dcim",
+  "model_name": "device",
+  "db_table": "dcim_device",
+  "verbose_name": "device",
+  "fields": [
+    {
+      "name": "id",
+      "type": "BigAutoField",
+      "db_type": "bigint",
+      "arrow_type": "int64",
+      "nullable": false,
+      "primary_key": true,
+      "unique": true,
+      "foreign_key": null,
+      "choices": null,
+      "max_length": null,
+      "default": null
+    },
+    {
+      "name": "name",
+      "type": "CharField",
+      "db_type": "varchar(64)",
+      "arrow_type": "string",
+      "nullable": false,
+      "primary_key": false,
+      "unique": false,
+      "foreign_key": null,
+      "choices": null,
+      "max_length": 64,
+      "default": null
+    },
+    {
+      "name": "site",
+      "type": "ForeignKey",
+      "db_type": "bigint",
+      "arrow_type": "int64",
+      "nullable": false,
+      "primary_key": false,
+      "unique": false,
+      "foreign_key": "dcim.site",
+      "choices": null,
+      "max_length": null,
+      "default": null
+    }
+  ],
+  "primary_key_field": "id",
+  "unique_constraints": [
+    ["name", "tenant"]
+  ],
+  "supports_custom_fields": true,
+  "supports_tags": true
+}
+```

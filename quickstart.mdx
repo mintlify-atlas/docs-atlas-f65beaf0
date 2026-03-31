@@ -1,80 +1,191 @@
 ---
 title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+description: "Get from zero to your first bulk insert in under 5 minutes."
 ---
 
-## Get started in three steps
+<Steps>
 
-Get your documentation site running locally and make your first customization.
+<Step title="Get your API token">
 
-### Step 1: Set up your local environment
+TurboBulk uses your NetBox API token for authentication. To get one:
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+1. Log in to your NetBox instance.
+2. Navigate to **Admin > API Tokens** (or click your username in the top-right, then **API Tokens**).
+3. Click **Add** to create a new token. Grant it add/change/delete permissions on the models you plan to work with.
+4. Copy the **full token value** — it is shown only once at creation time.
 
-### Step 2: Deploy your changes
+Version 2 tokens (default in NetBox 4.5+) start with `nbt_` and look like `nbt_abc123defghi.longrandomstring`. Copy the entire string including the `nbt_` prefix.
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+| Token version | Format | Auth header used |
+|---|---|---|
+| v2 (default, NetBox 4.5+) | `nbt_<key>.<plaintext>` | `Bearer nbt_<key>.<plaintext>` |
+| v1 (legacy) | 40-character string | `Token <value>` |
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+The client detects the token version automatically from its format.
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+</Step>
 
-### Step 3: Go live
+<Step title="Set environment variables">
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+```bash
+export NETBOX_URL="https://your-instance-name.cloud.netboxapp.com"
+export NETBOX_TOKEN="nbt_your-api-token"
+```
+
+Both variables are read automatically by `TurboBulkClient()`. You can also pass them as constructor arguments if you prefer (`base_url` and `token`).
+
+</Step>
+
+<Step title="Install the package">
+
+```bash
+pip install turbobulk-client
+```
+
+For Parquet support (required if you want to use `.parquet` files for maximum throughput):
+
+```bash
+pip install turbobulk-client[parquet]
+```
+
+</Step>
+
+<Step title="Verify TurboBulk is accessible">
+
+Before writing any code, confirm the plugin is reachable on your instance:
+
+```bash
+curl -H "Authorization: Bearer $NETBOX_TOKEN" \
+  "$NETBOX_URL/api/plugins/turbobulk/models/" | head -20
+```
+
+You should see a JSON list of available models with their schemas. If you get a `404`, TurboBulk may not be enabled — contact your NetBox Labs administrator.
+
+</Step>
+
+<Step title="Run your first bulk insert">
+
+This example inserts 10 sites using a gzip-compressed JSONL file.
+
+```python
+from turbobulk_client import TurboBulkClient
+import gzip
+import json
+
+# Initialize client (reads NETBOX_URL and NETBOX_TOKEN from environment)
+client = TurboBulkClient()
+
+# Create site records
+sites = [
+    {'name': f'tb-site-{i}', 'slug': f'tb-site-{i}', 'status': 'active'}
+    for i in range(10)
+]
+
+# Write a gzip-compressed JSONL file — one JSON object per line
+with gzip.open('sites.jsonl.gz', 'wt', encoding='utf-8') as f:
+    for site in sites:
+        f.write(json.dumps(site) + '\n')
+
+# Submit the bulk load job and wait for it to complete
+result = client.load('dcim.site', 'sites.jsonl.gz')
+print(f"Rows inserted: {result['data']['rows_inserted']}")
+```
+
+Save this as `hello_turbobulk.py` and run:
+
+```bash
+python hello_turbobulk.py
+```
+
+Expected output:
+
+```
+[0.0s] insert dcim.site: pending
+[1.0s] insert dcim.site: running
+Completed: 10 rows in 0.42s
+Rows inserted: 10
+```
+
+</Step>
+
+<Step title="Validate before loading">
+
+Use `client.validate` to perform a dry run without committing any changes. This is useful for catching data errors before you write to the database.
+
+```python
+from turbobulk_client import TurboBulkClient
+
+client = TurboBulkClient()
+
+# Dry run — no data is written
+result = client.validate('dcim.site', 'sites.jsonl.gz')
+
+if result['data']['valid']:
+    print("Validation passed!")
+    # Now actually load
+    client.load('dcim.site', 'sites.jsonl.gz')
+else:
+    print("Errors:", result['data']['errors'])
+```
+
+</Step>
+
+<Step title="Export data">
+
+Use `client.export` to export model data to a JSONL or Parquet file. TurboBulk caches export results — if the underlying data has not changed since the last export, the cached file is returned immediately without creating a new job.
+
+```python
+from turbobulk_client import TurboBulkClient
+
+client = TurboBulkClient()
+
+# Export all devices
+result = client.export('dcim.device')
+print(f"Exported to: {result['path']}")
+
+# Export with filters and specific fields
+result = client.export(
+    'dcim.device',
+    filters={'site_id': 1, 'status': 'active'},
+    fields=['id', 'name', 'site_id', 'device_type_id'],
+)
+print(f"Cached: {result['cached']}")
+print(f"Exported to: {result['path']}")
+```
+
+</Step>
+
+</Steps>
+
+## Foreign key column naming
+
+<Warning>
+Foreign key columns **must use the `_id` suffix**. Using the relation name without `_id` causes silent `FK value=0` errors.
+
+```python
+# Correct
+{'site_id': 1, 'device_type_id': 5}
+
+# Wrong — causes errors
+{'site': 1, 'device_type': 5}
+```
+
+Use `client.get_template('dcim.device')` to see the exact field names required for any model.
+</Warning>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Data formats" icon="file-code" href="/guides/data-formats">
+    Learn when to use JSONL vs Parquet, and how to produce each format.
+  </Card>
+  <Card title="Validation modes" icon="shield-check" href="/guides/validation-modes">
+    Choose between `none`, `auto`, and `full` validation to balance speed and safety.
+  </Card>
+  <Card title="Examples" icon="flask" href="/examples/overview">
+    Progressive tutorials from a basic site insert to 200K cable connections.
+  </Card>
+  <Card title="Python client reference" icon="python" href="/api/client">
+    Complete reference for all `TurboBulkClient` methods and parameters.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

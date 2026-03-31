@@ -1,0 +1,112 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "NetBox TurboBulk",
+  "projectDescription": "A Python client library for high-performance bulk data operations (insert, upsert, delete, export) on NetBox Cloud and Enterprise instances.",
+  "theme": "luma",
+  "primaryColor": "#1A6FBF",
+  "lightColor": "#E8F1FB",
+  "darkColor": "#0D3A6E",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/data-formats",
+              "guides/validation-modes",
+              "guides/foreign-keys",
+              "guides/export-caching",
+              "guides/branching",
+              "guides/post-hooks"
+            ]
+          },
+          {
+            "group": "Examples",
+            "pages": [
+              "examples/overview",
+              "examples/basic-operations",
+              "examples/etl-workflow",
+              "examples/large-scale-cabling"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/troubleshooting",
+              "reference/changelog"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Python Client",
+            "pages": [
+              "api/client",
+              "api/exceptions"
+            ]
+          },
+          {
+            "group": "HTTP Endpoints",
+            "pages": [
+              "api/endpoints/models",
+              "api/endpoints/load",
+              "api/endpoints/delete",
+              "api/endpoints/export",
+              "api/endpoints/jobs"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Bulk insert and upsert of thousands of NetBox objects per second",
+    "JSONL and Parquet file format support with auto-detection",
+    "Three validation modes (none, auto, full) to balance speed and thoroughness",
+    "Server-side export caching with cache invalidation and 304 Not Modified support",
+    "NetBox Branching integration for staging bulk changes before merge",
+    "ObjectChange audit trail (changelogs) enabled by default",
+    "Asynchronous event and webhook dispatch after bulk operations",
+    "Configurable post-operation hooks (search index rebuild, cable paths, counters)",
+    "Auto-detection of token version (v1 legacy or v2 nbt_ prefix)"
+  ],
+  "publicApiSurface": [
+    "TurboBulkClient(base_url, token, verify_ssl)",
+    "TurboBulkClient.load(model, data_path, mode, conflict_fields, validation_mode, post_hooks, create_changelogs, dispatch_events, branch, dry_run)",
+    "TurboBulkClient.delete(model, data_path, key_fields, cascade_nullable_fks, create_changelogs, dispatch_events, branch, dry_run)",
+    "TurboBulkClient.export(model, filters, fields, format, output_path, force_refresh, check_cache_only, client_cache_key)",
+    "TurboBulkClient.validate(model, data_path, mode, validation_mode)",
+    "TurboBulkClient.get_template(model, include_optional)",
+    "TurboBulkClient.get_models()",
+    "TurboBulkClient.get_model_schema(model)",
+    "TurboBulkClient.check_export_cache(model, filters, fields, format, client_cache_key)",
+    "TurboBulkClient.get_job_status(job_id)",
+    "TurboBulkClient.rest_get(endpoint, params)",
+    "TurboBulkClient.rest_get_all(endpoint, params)",
+    "TurboBulkClient.get_content_type_id(app_label, model)",
+    "TurboBulkError",
+    "JobFailedError",
+    "ValidationError",
+    "AuthenticationError",
+    "ConnectionError",
+    "POST /api/plugins/turbobulk/load/",
+    "POST /api/plugins/turbobulk/delete/",
+    "POST /api/plugins/turbobulk/export/",
+    "GET /api/plugins/turbobulk/models/",
+    "GET /api/plugins/turbobulk/models/{app_label}.{model_name}/",
+    "GET /api/plugins/turbobulk/jobs/{job_id}/"
+  ]
+}
